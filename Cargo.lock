@@ -1785,7 +1785,7 @@ dependencies = [
 [[package]]
 name = "guatiao"
 version = "0.0.0-alpha.1"
-source = "git+https://github.com/Boriken-Dev/guatiao?rev=9c3c1d53b5b4ce96c78367e87783c51ae255fd8f#9c3c1d53b5b4ce96c78367e87783c51ae255fd8f"
+source = "git+https://github.com/Boriken-Dev/guatiao?rev=2f78cff38fe7c98a8f5262df6db7056b9ee33e25#2f78cff38fe7c98a8f5262df6db7056b9ee33e25"
 dependencies = [
  "guatiao-derive",
  "libloading",
@@ -1797,7 +1797,7 @@ dependencies = [
 [[package]]
 name = "guatiao-builder"
 version = "0.0.0-alpha.1"
-source = "git+https://github.com/Boriken-Dev/guatiao?rev=9c3c1d53b5b4ce96c78367e87783c51ae255fd8f#9c3c1d53b5b4ce96c78367e87783c51ae255fd8f"
+source = "git+https://github.com/Boriken-Dev/guatiao?rev=2f78cff38fe7c98a8f5262df6db7056b9ee33e25#2f78cff38fe7c98a8f5262df6db7056b9ee33e25"
 dependencies = [
  "coqui-builder",
  "guatiao",
@@ -1807,7 +1807,7 @@ dependencies = [
 [[package]]
 name = "guatiao-derive"
 version = "0.0.0-alpha.1"
-source = "git+https://github.com/Boriken-Dev/guatiao?rev=9c3c1d53b5b4ce96c78367e87783c51ae255fd8f#9c3c1d53b5b4ce96c78367e87783c51ae255fd8f"
+source = "git+https://github.com/Boriken-Dev/guatiao?rev=2f78cff38fe7c98a8f5262df6db7056b9ee33e25#2f78cff38fe7c98a8f5262df6db7056b9ee33e25"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1817,7 +1817,7 @@ dependencies = [
 [[package]]
 name = "guatiao-intake"
 version = "0.0.0-alpha.1"
-source = "git+https://github.com/Boriken-Dev/guatiao?rev=9c3c1d53b5b4ce96c78367e87783c51ae255fd8f#9c3c1d53b5b4ce96c78367e87783c51ae255fd8f"
+source = "git+https://github.com/Boriken-Dev/guatiao?rev=2f78cff38fe7c98a8f5262df6db7056b9ee33e25#2f78cff38fe7c98a8f5262df6db7056b9ee33e25"
 dependencies = [
  "guatiao",
 ]
@@ -1825,7 +1825,7 @@ dependencies = [
 [[package]]
 name = "guatiao-serde"
 version = "0.0.0-alpha.1"
-source = "git+https://github.com/Boriken-Dev/guatiao?rev=9c3c1d53b5b4ce96c78367e87783c51ae255fd8f#9c3c1d53b5b4ce96c78367e87783c51ae255fd8f"
+source = "git+https://github.com/Boriken-Dev/guatiao?rev=2f78cff38fe7c98a8f5262df6db7056b9ee33e25#2f78cff38fe7c98a8f5262df6db7056b9ee33e25"
 dependencies = [
  "guatiao",
  "serde",
