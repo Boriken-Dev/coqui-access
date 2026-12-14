@@ -70,3 +70,6 @@ Regenerate the kind description after a deliberate contract change:
   Pages. `release.yml` gates a source release on tests and a strict docs build; a `v*` tag
   requires the owner's authorization for that release.
 - `.github/workflows/cla.yaml` asks outside contributors to sign `CLA.md`.
+- Before a release, `python tools/release_check.py` checks that the workspace manifests name each shared crate from one source,
+  that `Cargo.lock` holds each git crate at one revision, and that the lock resolves with `cargo fetch --locked` from an empty
+  cargo home (`--no-fetch` skips that network step). It tags and publishes nothing.
