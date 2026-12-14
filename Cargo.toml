@@ -31,10 +31,10 @@ coqui-access-claims = { path = "crates/coqui-access-claims" }
 coqui-builder = { git = "https://github.com/Boriken-Dev/coqui-builder", rev = "c1875f8276bd6366c38e9133fdb1181a0ffbaaad", features = ["derive"] }
 
 # guatiao main, pinned until a release carries what these crates use.
-guatiao = { git = "https://github.com/Boriken-Dev/guatiao", rev = "8b0bee8e0c9f76741deab1b45ec8a36b7940ee79" }
-guatiao-builder = { git = "https://github.com/Boriken-Dev/guatiao", rev = "8b0bee8e0c9f76741deab1b45ec8a36b7940ee79" }
+guatiao = { git = "https://github.com/Boriken-Dev/guatiao", rev = "2e32b75a3d7bb30e6db4d723f80ba4056539f7aa" }
+guatiao-builder = { git = "https://github.com/Boriken-Dev/guatiao", rev = "2e32b75a3d7bb30e6db4d723f80ba4056539f7aa" }
 # No format by default: the kit names none, and each plugin brings its own.
-guatiao-serde = { git = "https://github.com/Boriken-Dev/guatiao", rev = "8b0bee8e0c9f76741deab1b45ec8a36b7940ee79", default-features = false }
+guatiao-serde = { git = "https://github.com/Boriken-Dev/guatiao", rev = "2e32b75a3d7bb30e6db4d723f80ba4056539f7aa", default-features = false }
 
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 # The formats the plugins write their file tables in; no library crate names one.
