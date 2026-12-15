@@ -80,7 +80,7 @@ host is neither the `rp_id` nor under it (it could never sign anyone in); no alg
 (`webauthn-rs-core` does not verify EdDSA signatures); attestation authorities with `attestation` none,
 or one that is not a PEM certificate; no time (`enrol_seconds`, `ceremony_seconds` 0); a table that
 cannot be loaded or holds an invalid or duplicated record. Everything else is a choice.
-`non_defaults()` lists the ones that weaken or widen what a passkey proves: `user_verification` other
+`non_defaults()` lists the settings that differ from the defaults in what a passkey proves: `user_verification` other
 than required, `resident_key` other than required, `allow_subdomains`, `allow_any_port`,
 `counter_regression` refuse, and each origin that is not https (a loopback host is not listed).
 

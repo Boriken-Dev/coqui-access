@@ -45,13 +45,13 @@ the directory's own certificate is checked against.
 Kerberos for people is the job of a Negotiate authenticator, not of this provider. A name that NTLM
 cannot parse is an invalid sign-in, never a panic.
 
-## Strict by default, and what weakening costs
+## Defaults, and what turning each off costs
 
 A password may cross a plain `ldap://` connection to another machine only when
 `allow_cleartext_password` is on. By default such a URL is refused unless StartTLS is on, the host
 is the local machine, or no password would cross it: a `gssapi` search account seals the connection
 and the person's simple bind rides that layer. `non_defaults()` lists, as data and never as a log line,
-what is turned down, with any TLS option past the default policy (`Tls`):
+what is set off its default, with any TLS option past the default policy (`Tls`):
 
 | Non-default | When | Cost |
 | --- | --- | --- |

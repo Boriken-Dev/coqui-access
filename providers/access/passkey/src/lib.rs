@@ -579,7 +579,7 @@ impl Passkeys {
         }
     }
 
-    /// Every setting that differs from its default and weakens or widens what a passkey proves:
+    /// Every setting that differs from its default in what a passkey proves:
     /// the user verification asked for, a discoverable credential not asked for, subdomains and
     /// any port accepted, a counter that is only refused, and each origin that is not https
     /// (a loopback host is not listed: browsers treat it as secure).

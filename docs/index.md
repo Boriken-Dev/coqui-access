@@ -52,7 +52,7 @@ and answers `coqui_authorizer` over the consumer's store.
 
 [`coqui-peer-tls`](https://github.com/Boriken-Dev/coqui-peer-tls) gives two services a
 mutual-TLS connection that is trusted by certificate fingerprint, with strict defaults and
-presets you can loosen. [`coqui-net-acl`](https://github.com/Boriken-Dev/coqui-net-acl) is an
+presets you can change. [`coqui-net-acl`](https://github.com/Boriken-Dev/coqui-net-acl) is an
 ordered, first-match access control list for connecting addresses, usable with or without TLS.
 Both live in their own repositories.
 

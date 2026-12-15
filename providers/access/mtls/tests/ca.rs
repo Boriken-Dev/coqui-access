@@ -150,7 +150,7 @@ fn two_emails_are_ambiguous_and_invalid() {
 }
 
 #[test]
-fn another_ca_or_an_insecure_attempt_is_unknown() {
+fn another_ca_or_a_plain_attempt_is_unknown() {
     let directory = tempfile::tempdir().unwrap();
     let (ca, other) = (authority("Root"), authority("Other"));
     let provider = trusting(directory.path(), &ca, vec![Pick::new("san.email", "email")]);

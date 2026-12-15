@@ -316,7 +316,7 @@ impl TryFrom<Described<PasskeyConfig>> for PasskeyProvider {
 }
 
 impl PasskeyProvider {
-    /// The settings that differ from their default and weaken or widen what a passkey proves.
+    /// The settings that differ from their default in what a passkey proves.
     pub fn non_defaults(&self) -> Vec<coqui_builder::NonDefault> {
         self.0.non_defaults()
     }
