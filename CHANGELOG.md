@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Wording and pins.** The documentation and doc comments describe a setting that differs from its default as a fact (what it changes), not as a judgement; no setting, default or refusal changed (`allow_cleartext_password` is still off by default, and a password over plain `ldap://` to another machine is still refused unless it is on). Built against guatiao b45fd713, coqui-builder fe34266e, coqui-peer b3129d74, coqui-peer-tls f0a039db and coqui-net-acl 5dde160a.
 - **The one-time code builder keeps only the digits range.** `skew`, `period` and `recovery_codes` have defaults and no
   upper bound (a skew over 10, a period over 3 600 or more than 64 recovery codes built an error before); only digits
   outside 6 to 8, a period of 0 and no time to enrol are refused, as they mean nothing. Files written before still read.
