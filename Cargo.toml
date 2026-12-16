@@ -71,12 +71,15 @@ uzers = { version = "0.12.2", default-features = false }
 # coqui-access-system: PAM conversations. Pre-1.0, chosen because it binds Linux-PAM,
 # OpenPAM (FreeBSD, macOS) and Sun PAM alike; `link` links the system libpam.
 nonstick = { version = "0.1.2", default-features = false, features = ["link"] }
-# coqui-access-system: LogonUserW, the NetUser API and SID text on Windows.
+# coqui-access-system: LogonUserW, the NetUser API and SID text on Windows. coqui-access-negotiate: SSPI.
 windows-sys = { version = "0.61", default-features = false, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_NetManagement",
     "Win32_Security",
+    "Win32_Security_Authentication_Identity",
     "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_System_SystemInformation",
 ] }
 # coqui-access-passkey: WebAuthn verification. Exact pin: the core crate's API may change in a minor
 # version. Pure RustCrypto (no OpenSSL, no ring); EdDSA is not verified upstream.

@@ -80,9 +80,10 @@ fn alice() -> Established {
 }
 
 fn config() -> NegotiateConfig {
-    let mut config = NegotiateConfig::default();
-    config.service_names = vec!["HTTP/ai6.coqui.test".to_owned()];
-    config
+    NegotiateConfig {
+        service_names: vec!["HTTP/ai6.coqui.test".to_owned()],
+        ..NegotiateConfig::default()
+    }
 }
 
 fn scripted(config: NegotiateConfig, legs: Vec<Leg>) -> (Negotiate, Arc<Mutex<Seen>>) {
