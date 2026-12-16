@@ -909,6 +909,7 @@ name = "coqui-roles"
 version = "0.1.0"
 dependencies = [
  "coqui-access",
+ "coqui-access-acl",
  "coqui-builder",
  "guatiao-builder",
 ]

@@ -1,6 +1,6 @@
 [package]
 name = "coqui-roles"
-description = "First-match role authorizer with configurable scope kinds, built in code"
+description = "First-match role authorizer on access control lists, with configurable scope kinds, built in code"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -12,6 +12,7 @@ exclude = [".*", "*.local.*"]
 
 [dependencies]
 coqui-access.workspace = true
+coqui-access-acl.workspace = true
 coqui-builder.workspace = true
 guatiao-builder.workspace = true
 

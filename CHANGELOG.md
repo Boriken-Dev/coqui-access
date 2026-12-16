@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui-roles` is evaluated by `coqui-access-acl`, and its policy has a `mode`.** The role table compiles to one rights schema
+  (actions as rights, roles as aliases) and one allow entry per rule, and runs in `coqui-access-acl`'s new `first_match` mode, so
+  the hand-written evaluator is gone and every decision is the one the first-match rule list gave. `RolePolicy::mode` (policy key
+  `mode`, `RoleAuthorizerBuilder::mode`) defaults to `first_match`; the other modes of the ACL crate are selectable, and a policy
+  the mode cannot hold is refused at build. `coqui_roles::Mode` is re-exported. A test compares the compiled table with the rule
+  list read directly over generated policies and requests.
 - **`coqui-access-acl` has a `first_match` mode.** `Mode::FirstMatch`: the first applicable entry decides every right (an allow
   grants the rights it names and refuses the rest, a deny refuses all), so a role table reads as it is written. It is additive:
   the default stays `deny_overrides`, and `ordered` decides as before, right by right.
