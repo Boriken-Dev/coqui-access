@@ -20,8 +20,9 @@ use coqui_access::guatiao::{FromValue, Map, ToValue, Value};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, AuthorizationDecision,
     AuthorizationRequest, Authorizer, Challenge, ChallengeRequest, Challenger, Claims,
-    CredentialInfo, Description, Directory, Factor, Lookup, Offer, Person, PutOutcome,
-    SignInContext, SignInDecision, SignInPolicy, Verdict, Waiting,
+    Continuation, CredentialInfo, Description, Directory, Factor, Lookup, Negotiated, Negotiation,
+    NegotiationStep, Negotiator, Offer, Person, PutOutcome, SignInContext, SignInDecision,
+    SignInPolicy, Verdict, Waiting,
 };
 use guatiao_serde::Presentation;
 use guatiao_serde::text::json;
@@ -40,6 +41,7 @@ fn every_kind_has_the_table_built_providers_were_built_against() {
             table::<dyn Accounts>(),
             table::<dyn SignInPolicy>(),
             table::<dyn Challenger>(),
+            table::<dyn Negotiator>(),
         ],
         [
             ("coqui_authenticator", false, PINNED_AUTHENTICATOR),
@@ -48,6 +50,7 @@ fn every_kind_has_the_table_built_providers_were_built_against() {
             ("coqui_accounts", false, PINNED_ACCOUNTS),
             ("coqui_sign_in_policy", false, PINNED_SIGN_IN_POLICY),
             ("coqui_challenger", false, PINNED_CHALLENGER),
+            ("coqui_negotiator", false, PINNED_NEGOTIATOR),
         ],
         "a method of a kind was added or changed, or a type one of them names was renamed: \
          every provider library built before this change is now refused at load. \
@@ -388,6 +391,67 @@ fn a_verdict_round_trips_in_each_form() {
     }
 }
 
+/// The negotiation models require only what a token exchange cannot do without, skip keys a
+/// later build adds, round-trip in each form, and show lengths in `Debug`, never a token.
+#[test]
+fn the_negotiation_models_round_trip_and_show_no_token() {
+    assert_eq!(
+        reads_past_what_it_does_not_know::<Negotiation>(),
+        keys(&["token"])
+    );
+    assert_eq!(
+        reads_past_what_it_does_not_know::<Continuation>(),
+        keys(&["context", "token"])
+    );
+    let negotiation = Negotiation {
+        token: vec![0x60, 0x82, 0x01].into(),
+        context: Some("context-secret".to_owned()),
+        peer: Some("192.0.2.9".to_owned()),
+        secure: Some(true),
+        channel_binding: Some(b"tls-server-end-point:abc".to_vec().into()),
+    };
+    assert_eq!(
+        Negotiation::from_value(&negotiation.to_value().unwrap()).unwrap(),
+        negotiation
+    );
+    let continued = NegotiationStep::Continue(Continuation {
+        token: vec![1, 2, 3].into(),
+        context: "context-secret".to_owned(),
+    });
+    let done = NegotiationStep::Done(Negotiated {
+        verdict: Verdict::Valid(Lookup {
+            by: "name".to_owned(),
+            value: "alice-secret-name".to_owned(),
+            ..Lookup::default()
+        }),
+        token: Some(vec![9].into()),
+        expires_unix: Some(1_700_000_000),
+    });
+    for step in [
+        continued.clone(),
+        done.clone(),
+        NegotiationStep::Done(Negotiated::unknown()),
+        NegotiationStep::Done(Negotiated::of(Verdict::Invalid)),
+    ] {
+        assert_eq!(
+            NegotiationStep::from_value(&step.to_value().unwrap()).unwrap(),
+            step
+        );
+    }
+    let shown = format!("{negotiation:?} {continued:?} {done:?}");
+    for leaked in [
+        "context-secret",
+        "192.0.2.9",
+        "alice-secret-name",
+        "tls-server",
+    ] {
+        assert!(!shown.contains(leaked), "{shown}");
+    }
+    assert!(shown.contains("secure"));
+    assert_eq!(coqui_access::takes::NEGOTIATE, "negotiate");
+    assert_eq!(coqui_access::methods::NEGOTIATE, "negotiate");
+}
+
 /// Every kind as one document, in declaration order.
 fn rendered() -> String {
     let document = kind_document(&[
@@ -397,6 +461,7 @@ fn rendered() -> String {
         <dyn Accounts as Kind>::describe,
         <dyn SignInPolicy as Kind>::describe,
         <dyn Challenger as Kind>::describe,
+        <dyn Negotiator as Kind>::describe,
     ]);
     let value = json::from_str(
         &document,
@@ -430,3 +495,4 @@ const PINNED_AUTHORIZER: u32 = 2_693_612_885;
 const PINNED_ACCOUNTS: u32 = 610_858_279;
 const PINNED_SIGN_IN_POLICY: u32 = 3_582_266_584;
 const PINNED_CHALLENGER: u32 = 2_325_826_137;
+const PINNED_NEGOTIATOR: u32 = 3_503_062_249;
