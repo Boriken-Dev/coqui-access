@@ -175,7 +175,7 @@ fn lookup_chooses_the_account_key() {
 #[test]
 fn a_machine_account_is_unknown_unless_admitted() {
     let mut machine = alice();
-    machine.principal = Some("GUNGNIR$@COQUI.TEST".to_owned());
+    machine.principal = Some("WORKSTATION$@COQUI.TEST".to_owned());
     assert_eq!(verdict(one(config(), machine.clone())), Verdict::Unknown);
     let mut config = config();
     config.machine_accounts = true;

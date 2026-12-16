@@ -21,9 +21,9 @@ const NTLM_SIGNATURE: &[u8] = b"NTLMSSP\0";
 /// What an acceptor says of a context that completed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Established {
-    /// The client as the mechanism names it: `jose@REALM`.
+    /// The client as the mechanism names it: `alice@REALM`.
     pub principal: Option<String>,
-    /// The client as `DOMAIN\jose`, where the platform has it.
+    /// The client as `DOMAIN\alice`, where the platform has it.
     pub downlevel: Option<String>,
     /// The client's security identifier, where the platform has it.
     pub sid: Option<String>,

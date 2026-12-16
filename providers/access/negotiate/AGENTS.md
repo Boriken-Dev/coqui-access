@@ -70,8 +70,8 @@ The provider refuses no value of these settings. They are described field by fie
   listed here.
 - `realms`: empty is the service's own realm (the realm of the ticket's service name; on Windows
   the machine's DNS domain). A client of another realm is `Unknown`.
-- `lookup`: `name` is the user part (`jose`), `principal` is `jose@REALM`, both answered as
-  `by: "name"`; `downlevel` is `DOMAIN\jose` (`by: "name"`) and `sid` the security identifier
+- `lookup`: `name` is the user part (`alice`), `principal` is `alice@REALM`, both answered as
+  `by: "name"`; `downlevel` is `DOMAIN\alice` (`by: "name"`) and `sid` the security identifier
   (`by: "id"`), Windows only (`unsupported` at build elsewhere). The `Lookup` also carries
   `claims`: `principal`, `realm`, and on Windows `downlevel` and `sid`.
 - `machine_accounts`: false makes a client name ending in `$` `Unknown`.

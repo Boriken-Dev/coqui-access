@@ -20,12 +20,12 @@ pub const DEFAULT_REPLAY_CACHE_ENTRIES: Limit = Limit::at(65_536);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Leaf)]
 #[map(rename_all = "kebab-case")]
 pub enum LookupBy {
-    /// The user part of the principal: `jose` for `jose@REALM`. Answers `by: "name"`.
+    /// The user part of the principal: `alice` for `alice@REALM`. Answers `by: "name"`.
     #[default]
     Name,
-    /// The whole principal: `jose@REALM`. Answers `by: "name"`.
+    /// The whole principal: `alice@REALM`. Answers `by: "name"`.
     Principal,
-    /// The down-level name, `DOMAIN\jose` (Windows). Answers `by: "name"`.
+    /// The down-level name, `DOMAIN\alice` (Windows). Answers `by: "name"`.
     Downlevel,
     /// The account's security identifier (Windows). Answers `by: "id"`.
     Sid,
