@@ -397,3 +397,120 @@ fn posix_the_owning_group_and_a_named_group_match_without_regard_to_case() {
     assert!(posix(&person("dan", &["Dev"]), &["read"]).allowed);
     assert!(!posix(&person("dan", &["developers"]), &["read"]).allowed);
 }
+
+#[test]
+fn first_match_the_first_allow_wins_over_a_later_deny() {
+    let alice = person("alice", &["staff"]);
+    let acl = Acl::new(Mode::FirstMatch)
+        .entry(Entry::allow(subject("account:alice"), ["write"]))
+        .entry(Entry::deny(subject("group:staff"), ["write"]));
+    let write = check(&acl, &alice, &["write"]);
+    assert!(write.allowed);
+    assert_eq!(write.deciding, Some(0));
+}
+
+#[test]
+fn first_match_the_first_deny_wins_over_a_later_allow() {
+    let alice = person("alice", &["staff"]);
+    let acl = Acl::new(Mode::FirstMatch)
+        .entry(Entry::deny(subject("account:alice"), ["write"]))
+        .entry(Entry::allow(subject("group:staff"), ["full"]));
+    let write = check(&acl, &alice, &["write"]);
+    assert!(!write.allowed);
+    assert_eq!(write.deciding, Some(0));
+    // A deny decides the whole request, not only the rights it names.
+    let read = check(&acl, &alice, &["read"]);
+    assert!(!read.allowed && read.granted.is_empty());
+    assert_eq!(read.deciding, Some(0));
+    assert_eq!(read.denied, schema().all());
+}
+
+#[test]
+fn first_match_levels_and_the_wildcard_are_tried_in_order() {
+    // Entries stand for scope levels, nearest first, then `*` (everyone).
+    let alice = person("alice", &["child", "parent"]);
+    let acl = Acl::new(Mode::FirstMatch)
+        .entry(Entry::allow(subject("group:child"), ["read"]))
+        .entry(Entry::allow(subject("group:parent"), ["full"]))
+        .entry(Entry::allow(Principal::Everyone, ["read"]));
+    let write = check(&acl, &alice, &["write"]);
+    assert!(
+        !write.allowed,
+        "the nearer level decided, the parent's grant never reads"
+    );
+    assert_eq!(write.deciding, Some(0));
+    assert!(check(&acl, &alice, &["read"]).allowed);
+    // Without the nearer level the parent decides, and then `*`.
+    let parent_only = person("pat", &["parent"]);
+    let write = check(&acl, &parent_only, &["write"]);
+    assert!(write.allowed && write.deciding == Some(1));
+    let anyone = person("zed", &[]);
+    let read = check(&acl, &anyone, &["read"]);
+    assert!(read.allowed && read.deciding == Some(2));
+    assert!(!check(&acl, &anyone, &["write"]).allowed);
+}
+
+#[test]
+fn first_match_stops_where_ordered_goes_on() {
+    // The first rule matches but lacks the right; a later one names it.
+    let alice = person("alice", &["staff"]);
+    let entries = [
+        Entry::allow(subject("group:staff"), ["read"]),
+        Entry::allow(subject("account:alice"), ["write"]),
+    ];
+    let mut ordered = Acl::new(Mode::Ordered);
+    ordered.extend(entries.clone());
+    assert!(
+        check(&ordered, &alice, &["write"]).allowed,
+        "Ordered decides per right, so it is not first-match"
+    );
+    let mut first = Acl::new(Mode::FirstMatch);
+    first.extend(entries);
+    let write = check(&first, &alice, &["write"]);
+    assert!(!write.allowed);
+    assert_eq!(write.deciding, Some(0));
+    assert_eq!(write.denied, &schema().all() - &write.granted);
+    assert!(check(&first, &alice, &["read"]).allowed);
+}
+
+#[test]
+fn first_match_skips_what_does_not_apply_and_grants_nothing_when_none_does() {
+    let alice = person("alice", &[]);
+    let acl = Acl::new(Mode::FirstMatch)
+        .entry(Entry::allow(subject("account:bob"), ["full"]))
+        .entry(
+            Entry::allow(subject("account:alice"), ["full"])
+                .inherit(Inherit::new(true, true).inherit_only()),
+        )
+        .entry(Entry::allow(subject("account:alice"), ["read"]));
+    let read = check(&acl, &alice, &["read"]);
+    assert!(read.allowed);
+    assert_eq!(read.deciding, Some(2));
+    assert!(!check(&acl, &alice, &["write"]).allowed);
+    let nobody = check(&acl, &person("eve", &[]), &["read"]);
+    assert!(!nobody.allowed && nobody.deciding.is_none() && nobody.denied.is_empty());
+}
+
+#[test]
+fn first_match_an_unknown_right_is_refused_and_a_cancelling_name_still_refuses_everything() {
+    let alice = person("alice", &[]);
+    let schema = schema();
+    let acl = Acl::new(Mode::FirstMatch).entry(Entry::allow(subject("account:alice"), ["read"]));
+    let unknown = acl.check(&Context::new(&schema).person(&alice), &Rights::new());
+    assert!(unknown.unwrap().allowed, "nothing asked, nothing refused");
+    let cancel = Acl::new(Mode::FirstMatch)
+        .entry(Entry::allow(subject("account:alice"), ["no_access"]))
+        .entry(Entry::allow(subject("account:alice"), ["full"]));
+    let decision = check(&cancel, &alice, &["read"]);
+    assert!(decision.cancelled && !decision.allowed);
+}
+
+#[test]
+fn first_match_is_a_mode_by_name_and_no_mode_changed_its_default() {
+    assert_eq!(Mode::default(), Mode::DenyOverrides);
+    assert_eq!(Acl::default().mode, Mode::DenyOverrides);
+    let named: Acl = partial(r#"{ "mode": "first_match", "entries": [] }"#).unwrap();
+    assert_eq!(named.mode, Mode::FirstMatch);
+    let unnamed: Acl = partial(r#"{ "entries": [] }"#).unwrap();
+    assert_eq!(unnamed.mode, Mode::DenyOverrides);
+}

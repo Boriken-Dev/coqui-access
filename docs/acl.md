@@ -40,6 +40,7 @@ only in case are one group here.
 | Mode | Products | How entries combine |
 | --- | --- | --- |
 | `ordered` | Windows, NFSv4 | in order, each right decided by the first entry naming it |
+| `first_match` | role tables | the first applicable entry decides every right: an allow grants what it names and refuses the rest, a deny refuses all |
 | `deny_overrides` (default) | | any applicable deny refuses its rights; allows are unioned |
 | `additive` | NetBox, TrueNAS API roles | allows unioned; a deny entry is refused |
 | `posix` | POSIX.1e ACLs | owner, else named user, else one group entry, capped by the mask, else everyone |

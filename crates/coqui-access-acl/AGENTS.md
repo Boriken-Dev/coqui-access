@@ -86,7 +86,7 @@ impl Entry { pub fn allow(principal: impl Into<Principal>, rights) -> Self; pub 
              pub fn condition(self, impl Into<String>) -> Self; }
 
 #[non_exhaustive]
-pub enum Mode { Ordered, DenyOverrides /* default */, Additive, Posix, MostSpecific }  // snake_case
+pub enum Mode { Ordered, FirstMatch, DenyOverrides /* default */, Additive, Posix, MostSpecific }  // snake_case
 #[non_exhaustive]
 pub struct Acl { pub entries: Vec<Entry>, pub protected: bool, pub mode: Mode }   // Extend<Entry>
 impl Acl {
@@ -131,7 +131,7 @@ pub struct Decision { pub allowed: bool, pub wanted: Rights, pub granted: Rights
 
 `check` first compiles every entry, refusing (`Err`, never a denial): more entries than
 `Limits::entries` (default 1 024), a name the schema lacks (`UnknownRight { entry: Some(i),
-at }`), a deny in `Additive`, `Posix` or `MostSpecific` (`DenyNotAllowed`), `Mask` outside
+at }`), a deny in `Additive`, `Posix` or `MostSpecific` (`Ordered`, `FirstMatch` and `DenyOverrides` take denies) (`DenyNotAllowed`), `Mask` outside
 `Posix`, a second `Mask` in force (or a second inherit-only one, the default ACL's), or
 `Authenticated` in `Posix` (`PrincipalNotAllowed`). Then:
 
@@ -143,6 +143,13 @@ at }`), a deny in `Additive`, `Posix` or `MostSpecific` (`DenyNotAllowed`), `Mas
 - `Ordered`: each right is decided by the first applicable entry naming it; an allow before
   a deny wins that right. `deciding` is the deny that refused a wanted right, or the allow
   that completed the grant.
+- `FirstMatch` (a rule table, as `coqui-roles` uses it): the first applicable entry decides every
+  right. An allow grants the rights it names and refuses all the others, a deny grants nothing
+  (its `rights` do not narrow it), and no later entry is read. `granted` is the entry's rights
+  plus the owner's standing rights, `denied` every other right, `deciding` that entry; with no
+  applicable entry nothing is granted and `deciding` is `None`. It differs from `Ordered`, which
+  decides each right by the first entry naming it and so lets a later entry grant what an earlier
+  matching one left out. The default mode stays `DenyOverrides`.
 - `DenyOverrides`: any applicable deny refuses its rights, whatever the order; the allows
   are unioned. `Additive`: the union of the allows.
 - `Posix` (acl(5)): the owner gets the `Owner` entry; else the first matching named user

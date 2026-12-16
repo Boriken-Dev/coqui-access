@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui-access-acl` has a `first_match` mode.** `Mode::FirstMatch`: the first applicable entry decides every right (an allow
+  grants the rights it names and refuses the rest, a deny refuses all), so a role table reads as it is written. It is additive:
+  the default stays `deny_overrides`, and `ordered` decides as before, right by right.
 - **`coqui-access-ldap` binds with Kerberos, NTLM or a client certificate, and the clear-text refusal is a setting.** `bind_method`
   is `simple` (default, as before), `gssapi` (SASL GSSAPI as the process's own credentials: SSPI on Windows, libgssapi on Unix;
   sealed over plain `ldap://`, channel-bound over TLS; `server_fqdn` names the service), `ntlm` (`bind` as `DOMAIN\user` or

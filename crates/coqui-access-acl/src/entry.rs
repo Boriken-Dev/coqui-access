@@ -162,6 +162,10 @@ pub enum Mode {
     /// Windows and NFSv4: entries in order, each right decided by the first entry that
     /// names it. An allow before a deny wins that right.
     Ordered,
+    /// A rule table: the first applicable entry decides every right. An allow grants the
+    /// rights it names and refuses the rest, a deny refuses everything, and no later entry
+    /// is read. A role table is this: the first rule matching the subject decides the request.
+    FirstMatch,
     /// Order-free: any applicable deny of a right refuses it, else the union of the allows.
     /// The default, since no order can be got wrong.
     #[default]

@@ -274,7 +274,10 @@ impl Acl {
             .iter()
             .enumerate()
             .map(|(at, entry)| {
-                let denies = !matches!(self.mode, Mode::Ordered | Mode::DenyOverrides);
+                let denies = !matches!(
+                    self.mode,
+                    Mode::Ordered | Mode::FirstMatch | Mode::DenyOverrides
+                );
                 if denies && entry.effect == Effect::Deny {
                     return Err(AclError::DenyNotAllowed { entry: at });
                 }
@@ -333,6 +336,7 @@ impl Acl {
         let owner = context.owner_grant(self);
         Ok(match self.mode {
             Mode::Ordered => ordered(&applicable, owner, wanted),
+            Mode::FirstMatch => first_match(&applicable, context.schema, owner, wanted),
             Mode::Posix => {
                 let mask = self
                     .entries
@@ -393,6 +397,25 @@ fn ordered(applicable: &Applicable<'_>, owner: Rights, wanted: &Rights) -> Decis
         }
     }
     Decision::from_sets(wanted, granted, denied, deciding)
+}
+
+/// The first applicable entry decides every right: an allow grants what it names, a deny
+/// grants nothing, and what is not granted is refused. The owner's standing rights are kept.
+fn first_match(
+    applicable: &Applicable<'_>,
+    schema: &RightsSchema,
+    owner: Rights,
+    wanted: &Rights,
+) -> Decision {
+    let Some((at, entry, compiled)) = applicable.first() else {
+        return Decision::from_sets(wanted, owner, Rights::new(), None);
+    };
+    let granted = match entry.effect {
+        Effect::Allow => &compiled.rights | &owner,
+        Effect::Deny => owner,
+    };
+    let denied = &schema.all() - &granted;
+    Decision::from_sets(wanted, granted, denied, Some(*at))
 }
 
 /// Any applicable deny refuses its rights; the allows are unioned. The owner's standing

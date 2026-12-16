@@ -18,7 +18,8 @@ evaluates. See the [narrative docs](https://boriken-dev.github.io/coqui-access/a
 - **Named rights per item type** - a `RightsSchema` turns names into bits of a growable
   `Rights` set; aliases stand for several (generic rights, NFSv4 basic permissions, Proxmox
   roles), and a cancelling name refuses everything.
-- **Five evaluation modes** - `Ordered`, `DenyOverrides` (the default, since no order can be
+- **Six evaluation modes** - `Ordered`, `FirstMatch` (the first matching entry decides the
+  whole request, as a role table does), `DenyOverrides` (the default, since no order can be
   wrong), `Additive`, `Posix`, `MostSpecific`. A `Decision` says what was granted, what was
   denied and which entry decided.
 - **Inheritance, both ways** - copied at creation (`Acl::inherited_by`, Windows' flag table)
