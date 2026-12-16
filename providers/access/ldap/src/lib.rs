@@ -5,6 +5,7 @@
 #![warn(missing_docs)]
 
 pub mod bind;
+mod pool;
 mod primary;
 pub mod search;
 mod session;
@@ -23,6 +24,7 @@ use coqui_builder::{Describe, Secret};
 use coqui_peer_tls::{ClientBuilder, Identity, Policy, Roots, Trust};
 use guatiao_builder::Described;
 use ldap3::{LdapConn, LdapConnSettings, LdapResult, Scope, SearchEntry, StdStream};
+use pool::{Lease, Pool, Refused};
 use session::{Limits, Session, Step, Target};
 
 /// A setting that admits more than the defaults do. Reported, never refused: the host
@@ -147,6 +149,17 @@ pub struct LdapAccountsConfig {
     pub bind_timeout_seconds: Option<u32>,
     /// A search: the wait for each answer. Default: `timeout_seconds`.
     pub search_timeout_seconds: Option<u32>,
+    /// The most connections the search account holds open at once, in use or idle; a login
+    /// that finds all of them in use waits for one. Values below one become one.
+    #[map(default = 4)]
+    pub pool_size: u32,
+    /// How long a login waits for a free pooled connection before it fails, in seconds.
+    /// Default: `timeout_seconds`.
+    pub pool_wait_seconds: Option<u32>,
+    /// How long a pooled connection may sit unused before it is closed, in seconds. Zero keeps
+    /// none: every login opens its own connection and closes it.
+    #[map(default = 60)]
+    pub pool_idle_seconds: u32,
     /// Lookups kept for a few seconds, to absorb bursts: `true` (5 s, 1 s for "not found",
     /// 10 000 entries), `false`, or `{ "ttl", "negative_ttl", "max_entries" }` (durations read
     /// `5`, `1.5`, `5s` or `250ms`). Passwords are always checked at the directory.
@@ -186,6 +199,9 @@ impl fmt::Debug for LdapAccountsConfig {
             .field("tls_timeout_seconds", &self.tls_timeout_seconds)
             .field("bind_timeout_seconds", &self.bind_timeout_seconds)
             .field("search_timeout_seconds", &self.search_timeout_seconds)
+            .field("pool_size", &self.pool_size)
+            .field("pool_wait_seconds", &self.pool_wait_seconds)
+            .field("pool_idle_seconds", &self.pool_idle_seconds)
             .finish()
     }
 }
@@ -276,6 +292,8 @@ struct Ldap {
     server_fqdn: Option<String>,
     /// The name messages give the directory, and what each step may take.
     target: Target,
+    /// The connections bound as the search account.
+    pool: Pool<Session>,
     primary_groups: primary::GroupCache,
 }
 
@@ -285,6 +303,7 @@ impl fmt::Debug for Ldap {
             .debug_struct("Ldap")
             .field("config", &"[REDACTED]")
             .field("custom_ca", &self.trusted.is_some())
+            .field("pool", &self.pool)
             .finish()
     }
 }
@@ -431,11 +450,18 @@ impl Ldap {
                 tls: seconds(config.tls_timeout_seconds),
                 bind: seconds(config.bind_timeout_seconds),
                 search: seconds(config.search_timeout_seconds),
+                pool: seconds(config.pool_wait_seconds),
             },
         };
+        let pool = Pool::new(pool::Options {
+            size: usize::try_from(config.pool_size.max(1)).unwrap_or(usize::MAX),
+            wait: target.limits.pool,
+            idle: Duration::from_secs(u64::from(config.pool_idle_seconds)),
+        });
         Ok(Self {
             primary_groups: primary::GroupCache::new(config.cache.options()),
             target,
+            pool,
             config,
             trusted,
             non_defaults,
@@ -492,6 +518,43 @@ impl Ldap {
             })?;
         }
         Ok(connection)
+    }
+
+    /// A pooled connection bound as the search account: one that answered a check just now,
+    /// or a new one if the pool has room, or the next one put back within `pool_wait_seconds`.
+    fn leased(&self) -> Result<Lease<Session>, ProviderError> {
+        self.pool
+            .lease(|| self.searching())
+            .map_err(|refused| match refused {
+                Refused::Open(error) => error,
+                Refused::Waited => self.target.failure(
+                    Step::Pool,
+                    true,
+                    &format_args!(
+                        "all {} connections are in use",
+                        self.config.pool_size.max(1)
+                    ),
+                ),
+            })
+    }
+
+    /// Binds the connection as the search account again after a person's bind on it, so it can
+    /// go back in the pool. Only a simple bind is repeated: a connection whose search account
+    /// bound by SASL carries a layer that is not rebound, and is closed instead.
+    fn restore(&self, session: &mut Session) {
+        let restored = match self.service {
+            BindMethod::Simple => {
+                let (dn, password) = match (&self.config.bind, &self.config.bind_password) {
+                    (Some(dn), Some(password)) => (dn.as_str(), password.expose().as_str()),
+                    _ => ("", ""),
+                };
+                session
+                    .bind(|connection| connection.simple_bind(dn, password))
+                    .is_ok_and(|result| result.rc == 0)
+            }
+            BindMethod::Gssapi | BindMethod::Ntlm | BindMethod::External => false,
+        };
+        session.set_fit(restored);
     }
 
     /// Binds the search account; `None` for an anonymous simple bind, which sends nothing.
@@ -814,26 +877,28 @@ impl Authenticator for Ldap {
         let (Some(name), Some(password)) = (attempt.name, attempt.secret) else {
             return Ok(Verdict::Unknown);
         };
-        let mut connection = self.searching()?;
-        let Some(found) = self.found(&mut connection, &name)? else {
-            connection.close();
+        let mut connection = self.leased()?;
+        let Some(found) = self.found(&mut *connection, &name)? else {
             return Ok(Verdict::Unknown);
         };
         if password.is_empty() || found.disabled {
-            connection.close();
             return Ok(Verdict::Invalid);
         }
         let result = match self.user {
             // The search account's own connection, so a sealed GSSAPI layer protects the
             // password too: ldap3 keeps wrapping after a rebind and Active Directory and
-            // OpenLDAP keep unwrapping.
+            // OpenLDAP keep unwrapping. The connection is the person's until it is bound as
+            // the search account again, so it is not kept unless that worked.
             UserBind::Simple => {
+                connection.set_fit(false);
                 let result = connection.bind(|bound| bound.simple_bind(&found.dn, &password));
-                connection.close();
+                if result.is_ok() {
+                    self.restore(&mut connection);
+                }
                 result
             }
             UserBind::Ntlm => {
-                connection.close();
+                drop(connection);
                 // A name ldap3 cannot parse is not an account.
                 if bind::ntlm_name(&name).is_err() {
                     return Ok(Verdict::Invalid);
@@ -917,18 +982,14 @@ impl Directory for Ldap {
                     "a filter lookup is one parenthesised filter",
                 ));
             }
-            let mut connection = self.searching()?;
-            let found = self.lookup_filter(&mut connection, &lookup.value);
-            connection.close();
-            return found;
+            let mut connection = self.leased()?;
+            return self.lookup_filter(&mut *connection, &lookup.value);
         }
         if lookup.by != "name" && lookup.by != "id" {
             return Ok(None);
         }
-        let mut connection = self.searching()?;
-        let found = self.resolve(&mut connection, &lookup);
-        connection.close();
-        found
+        let mut connection = self.leased()?;
+        self.resolve(&mut *connection, &lookup)
     }
 }
 
@@ -965,6 +1026,9 @@ mod tests {
             tls_timeout_seconds: None,
             bind_timeout_seconds: None,
             search_timeout_seconds: None,
+            pool_size: 4,
+            pool_wait_seconds: None,
+            pool_idle_seconds: 60,
             cache: CacheSetting::default(),
         }
     }

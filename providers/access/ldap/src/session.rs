@@ -14,6 +14,7 @@ use coqui_access::guatiao::library::ProviderError;
 use ldap3::{LdapConn, LdapError, LdapResult, Scope, SearchEntry};
 
 use crate::Entries;
+use crate::pool::Link;
 
 /// The steps of using a directory, in order, as an error names them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub(crate) enum Step {
     Bind,
     /// A search, or the read that checks a connection.
     Search,
+    /// The wait for a free pooled connection.
+    Pool,
 }
 
 impl Step {
@@ -35,6 +38,7 @@ impl Step {
             Self::Tls => "tls",
             Self::Bind => "bind",
             Self::Search => "search",
+            Self::Pool => "pool",
         }
     }
 }
@@ -46,6 +50,7 @@ pub(crate) struct Limits {
     pub tls: Duration,
     pub bind: Duration,
     pub search: Duration,
+    pub pool: Duration,
 }
 
 impl Limits {
@@ -55,6 +60,7 @@ impl Limits {
             Step::Tls => self.tls,
             Step::Bind => self.bind,
             Step::Search => self.search,
+            Step::Pool => self.pool,
         }
     }
 }
@@ -178,6 +184,9 @@ pub(crate) struct Session {
     target: Target,
     /// A handle on the socket for the bind's watchdog; none for an `ldapi://` socket.
     tcp: Option<TcpStream>,
+    /// Whether the connection is still worth keeping: no failure on the wire, and bound as the
+    /// account that opened it.
+    fit: bool,
 }
 
 impl fmt::Debug for Session {
@@ -185,13 +194,24 @@ impl fmt::Debug for Session {
         formatter
             .debug_struct("Session")
             .field("directory", &self.target.name)
+            .field("fit", &self.fit)
             .finish()
     }
 }
 
 impl Session {
     pub(crate) fn new(conn: LdapConn, target: Target, tcp: Option<TcpStream>) -> Self {
-        Self { conn, target, tcp }
+        Self {
+            conn,
+            target,
+            tcp,
+            fit: true,
+        }
+    }
+
+    /// Says the connection is no longer bound as the account that opened it, or is again.
+    pub(crate) fn set_fit(&mut self, fit: bool) {
+        self.fit = fit;
     }
 
     /// A bind, by whatever method `bind` calls, within the bind limit.
@@ -209,16 +229,35 @@ impl Session {
         let result = bind(&mut self.conn);
         let fired = watch.is_some_and(Watchdog::disarm);
         match result {
-            Ok(_) if fired => Err(self.target.failure(Step::Bind, true, &"")),
+            Ok(_) if fired => {
+                self.fit = false;
+                Err(self.target.failure(Step::Bind, true, &""))
+            }
             Ok(result) => Ok(result),
-            Err(error) => Err(self.target.ldap_failure(Step::Bind, fired, &error)),
+            Err(error) => {
+                self.fit = false;
+                Err(self.target.ldap_failure(Step::Bind, fired, &error))
+            }
         }
+    }
+
+    /// Reads the root entry with no attributes, which any directory answers to anyone: a
+    /// connection that does has a live peer.
+    fn read_root(&mut self) -> bool {
+        self.conn.with_timeout(self.target.limits.search);
+        let read = self
+            .conn
+            .search("", Scope::Base, "(objectClass=*)", vec!["1.1"]);
+        let alive = read.is_ok();
+        self.fit = self.fit && alive;
+        alive
     }
 
     /// Unbinds and drops the connection.
     pub(crate) fn close(&mut self) {
         self.conn.with_timeout(self.target.limits.search);
         let _ = self.conn.unbind();
+        self.fit = false;
     }
 }
 
@@ -235,6 +274,7 @@ impl Entries for Session {
         let result = match self.conn.search(base, scope, filter, attributes.to_vec()) {
             Ok(result) => result,
             Err(error) => {
+                self.fit = false;
                 return Err(self.target.ldap_failure(Step::Search, false, &error));
             }
         };
@@ -246,5 +286,19 @@ impl Entries for Session {
             }
             Err(error) => Err(self.target.ldap_failure(Step::Search, false, &error)),
         }
+    }
+}
+
+impl Link for Session {
+    fn fit(&self) -> bool {
+        self.fit
+    }
+
+    fn alive(&mut self) -> bool {
+        self.read_root()
+    }
+
+    fn close(&mut self) {
+        Session::close(self);
     }
 }
