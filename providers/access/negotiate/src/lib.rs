@@ -1,0 +1,146 @@
+//! Kerberos and SPNEGO sign-in: the HTTP `Negotiate` scheme.
+#![doc = include_str!("../README.md")]
+#![deny(unsafe_code)]
+#![warn(missing_debug_implementations)]
+#![warn(missing_docs)]
+
+mod config;
+mod engine;
+mod os;
+
+use coqui_access::guatiao::Provider;
+use coqui_access::guatiao::library::ProviderError;
+use coqui_access::{
+    Attempt, Authenticator, Description, Negotiation, NegotiationStep, Negotiator, Verdict, error,
+    takes,
+};
+use guatiao_builder::Described;
+
+pub use config::{
+    ChannelBinding, DEFAULT_CLOCK_SKEW_SECONDS, DEFAULT_CONTEXT_SECONDS, DEFAULT_MAX_LEGS,
+    DEFAULT_MAX_TOKEN_BYTES, DEFAULT_PENDING_CONTEXTS, DEFAULT_REPLAY_CACHE_ENTRIES, LookupBy,
+    NegotiateConfig,
+};
+
+/// Whether this build can accept Kerberos tokens: Windows (SSPI) and Unix with MIT or Heimdal
+/// GSSAPI.
+pub const SUPPORTED: bool = os::SUPPORTED;
+
+/// Kerberos and SPNEGO tokens, accepted through the operating system.
+///
+/// Offers [`Negotiator`], and [`Authenticator`] only to say what it takes: its `authenticate`
+/// answers `Unknown`. Calls block on the operating system, so a host calls them from a blocking
+/// thread. Exchanges that wait for a leg are kept in the provider, so every kind instance of one
+/// provider shares them.
+#[derive(Debug, Provider)]
+#[provider(
+    Authenticator,
+    Negotiator,
+    id = "coqui_access_negotiate",
+    name = "Kerberos (Negotiate)",
+    config = Described<NegotiateConfig>,
+    crate = ::coqui_access::guatiao
+)]
+pub struct Negotiate {
+    config: NegotiateConfig,
+    engine: engine::Engine,
+}
+
+impl Negotiate {
+    /// The provider these options describe.
+    ///
+    /// # Errors
+    ///
+    /// Unsupported on a platform with no acceptor ([`SUPPORTED`] is false), for a `lookup` the
+    /// platform has no name for and for a `keytab` on Windows; a bad value when no service name
+    /// is configured and none can be derived; an error when the platform's credentials cannot
+    /// be acquired (an unreadable keytab, a service that holds no key).
+    pub fn new(config: NegotiateConfig) -> Result<Self, ProviderError> {
+        if !SUPPORTED {
+            return Err(error::unsupported(
+                "this platform cannot accept Kerberos tokens",
+            ));
+        }
+        if !os::HAS_WINDOWS_NAMES && matches!(config.lookup, LookupBy::Downlevel | LookupBy::Sid) {
+            return Err(error::unsupported(
+                "lookup downlevel and sid name Windows accounts",
+            ));
+        }
+        let opened = os::open(&config)?;
+        let names = if config.service_names.is_empty() {
+            opened.derived_service_names
+        } else {
+            config.service_names.clone()
+        };
+        if names.is_empty() {
+            return Err(error::bad_value(
+                "service_names is empty and no service name could be derived",
+            ));
+        }
+        Ok(Self::with_acceptor(config, names, opened.acceptor))
+    }
+
+    fn with_acceptor(
+        config: NegotiateConfig,
+        service_names: Vec<String>,
+        acceptor: Box<dyn engine::Acceptor>,
+    ) -> Self {
+        Self {
+            engine: engine::Engine::new(config.clone(), service_names, acceptor),
+            config,
+        }
+    }
+
+    /// The options in force.
+    pub fn config(&self) -> &NegotiateConfig {
+        &self.config
+    }
+
+    /// The service names tickets are taken for: the configured ones, or those derived.
+    pub fn service_names(&self) -> &[String] {
+        self.engine.service_names()
+    }
+}
+
+impl TryFrom<Described<NegotiateConfig>> for Negotiate {
+    type Error = ProviderError;
+
+    fn try_from(config: Described<NegotiateConfig>) -> Result<Self, Self::Error> {
+        Self::new(config.0)
+    }
+}
+
+impl TryFrom<NegotiateConfig> for Negotiate {
+    type Error = ProviderError;
+
+    fn try_from(config: NegotiateConfig) -> Result<Self, Self::Error> {
+        Self::new(config)
+    }
+}
+
+impl Authenticator for Negotiate {
+    /// A password or a key is not what this provider takes: `Unknown`.
+    fn authenticate(&self, _attempt: Attempt) -> Result<Verdict, ProviderError> {
+        Ok(Verdict::Unknown)
+    }
+
+    fn describe(&self) -> Result<Description, ProviderError> {
+        Ok(Description {
+            name: Some("Kerberos (Negotiate)".to_owned()),
+            takes: Some(takes::NEGOTIATE.to_owned()),
+        })
+    }
+}
+
+impl Negotiator for Negotiate {
+    /// One leg. An empty or oversize token, an unknown or expired `context`, too many legs, a
+    /// replayed token and a token the mechanism refuses are `Done(Invalid)`; a raw NTLM token
+    /// with `ntlm` off, a realm not allowed and a machine account are `Done(Unknown)`; a leg
+    /// that is not the last is `Continue`. Too many exchanges waiting is an error (`busy`).
+    fn negotiate(&self, negotiation: Negotiation) -> Result<NegotiationStep, ProviderError> {
+        self.engine.negotiate(negotiation)
+    }
+}
+
+#[cfg(test)]
+mod tests;
