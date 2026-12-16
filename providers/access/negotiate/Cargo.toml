@@ -18,6 +18,14 @@ guatiao-builder.workspace = true
 
 [dev-dependencies]
 data-encoding.workspace = true
+getrandom.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+# MIT Kerberos' GSSAPI, which has the credential-store and negotiable-mechanism calls this
+# provider needs (`gss_acquire_cred_from`, `gss_set_neg_mechs`); the safe `libgssapi` has neither,
+# and no channel bindings. Building it needs the Kerberos development files and libclang.
+[target.'cfg(target_os = "linux")'.dependencies]
+libgssapi-sys = "0.3.4"

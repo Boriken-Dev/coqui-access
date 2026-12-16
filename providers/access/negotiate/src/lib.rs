@@ -6,7 +6,11 @@
 
 mod config;
 mod engine;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod keytab;
 mod os;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod ticket;
 
 use coqui_access::guatiao::Provider;
 use coqui_access::guatiao::library::ProviderError;

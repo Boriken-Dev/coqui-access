@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The files allowed to hold `unsafe`, relative to `src/`. Each must still need it.
-const ALLOWED: &[&str] = &["os/windows.rs"];
+const ALLOWED: &[&str] = &["os/unix.rs", "os/windows.rs"];
 
 fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("src is readable") {

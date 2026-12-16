@@ -8,13 +8,19 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::open;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod unix;
+#[cfg(target_os = "linux")]
+pub(crate) use unix::open;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) use unsupported::open;
 
-/// Whether this build can accept Kerberos tokens.
-pub(crate) const SUPPORTED: bool = cfg!(windows);
+/// Whether this build can accept Kerberos tokens: SSPI on Windows, MIT GSSAPI on Linux.
+pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 /// Whether the platform names accounts as `DOMAIN\user` and by SID.
 pub(crate) const HAS_WINDOWS_NAMES: bool = cfg!(windows);
 

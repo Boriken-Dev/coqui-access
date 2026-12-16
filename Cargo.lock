@@ -678,7 +678,10 @@ dependencies = [
  "coqui-access-kit",
  "coqui-builder",
  "data-encoding",
+ "getrandom 0.4.3",
  "guatiao-builder",
+ "libgssapi-sys",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
