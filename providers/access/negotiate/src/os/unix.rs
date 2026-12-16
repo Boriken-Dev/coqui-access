@@ -111,6 +111,7 @@ impl Drop for Credential {
 
 struct Unix {
     credential: Arc<Credential>,
+    ntlm: bool,
 }
 
 pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
@@ -159,8 +160,8 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
     }
     let held = Credential(credential);
     if !config.ntlm {
-        let mut krb5 = oid(&KRB5_OID);
-        let mut krb5_ms = oid(&KRB5_MS_OID);
+        let krb5 = oid(&KRB5_OID);
+        let krb5_ms = oid(&KRB5_MS_OID);
         let mut both = [krb5, krb5_ms];
         let negotiable = gss::gss_OID_set_desc {
             count: 2,
@@ -175,11 +176,11 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
                 "the credentials could not be limited to Kerberos (GSSAPI major {major:#x}, minor {minor})"
             )));
         }
-        let _ = (&mut krb5, &mut krb5_ms);
     }
     Ok(Opened {
         acceptor: Box::new(Unix {
             credential: Arc::new(held),
+            ntlm: config.ntlm,
         }),
         derived_service_names: derived,
     })
@@ -213,6 +214,7 @@ impl Acceptor for Unix {
             credential: self.credential.clone(),
             context: ptr::null_mut(),
             ticket_target: None,
+            ntlm: self.ntlm,
         }))
     }
 }
@@ -223,6 +225,8 @@ struct UnixContext {
     /// The service name the ticket in the first token was issued for. GSSAPI names the key that
     /// opened it instead, which is one name for every service name that shares that key.
     ticket_target: Option<String>,
+    /// Whether a client with no Kerberos is taken at all.
+    ntlm: bool,
 }
 
 // SAFETY: a security context may move between threads; the engine never uses one from two at once.
@@ -262,16 +266,22 @@ impl UnixContext {
             )
         };
         let inquired = major == 0;
+        let opened = if inquired {
+            name_text(&mut target)
+        } else {
+            None
+        };
         Established {
             principal: name_text(client),
-            target: {
-                let opened = if inquired {
-                    name_text(&mut target)
-                } else {
-                    None
-                };
-                self.ticket_target.take().or(opened)
-            },
+            // What the client's ticket says in the clear. When it cannot be read there is no
+            // target, and the engine refuses a Kerberos context without one.
+            target: self.ticket_target.take(),
+            service_realm: opened
+                .as_deref()
+                .and_then(|name| name.rsplit_once('@'))
+                .map(|(_, realm)| realm.to_owned()),
+            opened,
+            binding_reported: true,
             kerberos: inquired && is_kerberos(mech),
             bound: (flags | ret_flags) & CHANNEL_BOUND_FLAG != 0,
             expires_unix: (inquired && lifetime != gss::_GSS_C_INDEFINITE)
@@ -283,7 +293,10 @@ impl UnixContext {
 
 impl Context for UnixContext {
     fn step(&mut self, token: &[u8], binding: Option<&[u8]>) -> Result<Progress, Refused> {
-        if self.context.is_null() {
+        if self.context.is_null() && !self.ntlm && ticket::offers_kerberos(token) == Some(false) {
+            return Err(Refused::NotMine);
+        }
+        if self.ticket_target.is_none() {
             self.ticket_target = ticket::service_name(token);
         }
         let mut input = gss::gss_buffer_desc {
@@ -361,9 +374,9 @@ impl Context for UnixContext {
                 }
                 Ok(Progress::More(reply))
             }
-            gss::_GSS_S_NO_CRED | gss::_GSS_S_UNAVAILABLE => Err(Refused::Failed(error::internal(
-                &format!("GSSAPI could not take the token (major {major:#x}, minor {minor})"),
-            ))),
+            gss::_GSS_S_UNAVAILABLE => Err(Refused::Failed(error::internal(&format!(
+                "GSSAPI could not take the token (major {major:#x}, minor {minor})"
+            )))),
             _ => Err(Refused::Rejected),
         }
     }

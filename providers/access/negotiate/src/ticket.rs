@@ -94,6 +94,22 @@ pub(crate) fn service_name(token: &[u8]) -> Option<String> {
     (!parts.is_empty()).then(|| format!("{}@{realm}", parts.join("/")))
 }
 
+/// Whether a SPNEGO token lists a Kerberos mechanism: `None` for a token that is not SPNEGO.
+/// A client that lists none (it has only NTLM, say) has nothing for this provider to accept.
+pub(crate) fn offers_kerberos(token: &[u8]) -> Option<bool> {
+    const SPNEGO: [u8; 8] = [0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02];
+    let (tag, content, _) = element(token)?;
+    if tag != 0x60 || !content.starts_with(&SPNEGO) {
+        return None;
+    }
+    let kerberos = [&KRB5_AP_REQ[0][2..11], &KRB5_AP_REQ[1][2..11]];
+    Some(
+        kerberos
+            .iter()
+            .any(|oid| content.windows(oid.len()).any(|window| window == *oid)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{KRB5_AP_REQ, service_name};
@@ -165,6 +181,30 @@ mod tests {
             service_name(&wrapped).as_deref(),
             Some("HTTP/alias.coqui.test@COQUI.TEST")
         );
+    }
+
+    #[test]
+    fn it_tells_a_spnego_token_that_lists_kerberos_from_one_that_does_not() {
+        use super::offers_kerberos;
+        let spnego = [0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02];
+        let list = |oid: &[u8]| {
+            der(
+                0x60,
+                &[
+                    spnego.to_vec(),
+                    der(0xa0, &der(0x30, &der(0xa0, &der(0x30, &der(0x06, oid))))),
+                ]
+                .concat(),
+            )
+        };
+        let krb5 = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02];
+        let ms = [0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01, 0x02, 0x02];
+        let ntlm = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a];
+        assert_eq!(offers_kerberos(&list(&krb5)), Some(true));
+        assert_eq!(offers_kerberos(&list(&ms)), Some(true));
+        assert_eq!(offers_kerberos(&list(&ntlm)), Some(false));
+        assert_eq!(offers_kerberos(b"NTLMSSP\0"), None);
+        assert_eq!(offers_kerberos(&[]), None);
     }
 
     #[test]

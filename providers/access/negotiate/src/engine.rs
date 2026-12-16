@@ -27,14 +27,22 @@ pub(crate) struct Established {
     pub downlevel: Option<String>,
     /// The client's security identifier, where the platform has it.
     pub sid: Option<String>,
-    /// The service name the client asked for: `HTTP/host` with or without `@REALM`.
+    /// The service name the client says the ticket is for: `HTTP/host` with or without
+    /// `@REALM`. On Linux this is read from the plaintext of the ticket, which the client sets.
     pub target: Option<String>,
-    /// The realm of the service, when the platform says it.
+    /// The service name of the key that opened the ticket, where the platform says it
+    /// (`HTTP/host@REALM`). Unlike `target` it is the service's own word, not the client's.
+    pub opened: Option<String>,
+    /// The realm of the service, when the platform says it, from the key that opened the ticket
+    /// where there is one.
     pub service_realm: Option<String>,
     /// Whether the context completed on Kerberos.
     pub kerberos: bool,
     /// Whether the client sent a channel binding and it matched the one given.
     pub bound: bool,
+    /// Whether the platform reported a result for the binding at all. A platform that did not
+    /// cannot tell a client that sent none from one that sent a wrong one.
+    pub binding_reported: bool,
     /// When the context ends, in seconds since the Unix epoch.
     pub expires_unix: Option<i64>,
 }
@@ -54,6 +62,10 @@ pub(crate) enum Refused {
     /// The mechanism refused the token: a bad ticket, a binding that did not match, a ticket for
     /// a service this process holds no key for.
     Rejected,
+    /// The token is not one this provider takes at all, and a consumer should try another method:
+    /// a client that offers no Kerberos.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NotMine,
     /// The acceptor could not find out.
     Failed(ProviderError),
 }
@@ -75,6 +87,8 @@ struct Pending {
     context: Box<dyn Context>,
     legs: u32,
     deadline: Instant,
+    /// Digests of the tokens of this exchange, kept once it is taken.
+    digests: Vec<String>,
 }
 
 /// Token digests seen lately, oldest first.
@@ -85,25 +99,49 @@ struct Replays {
 }
 
 impl Replays {
-    /// Records `digest`; false when it was seen and has not yet aged out.
-    fn insert(&mut self, digest: String, now: Instant, keep: Duration, most: Option<u32>) -> bool {
+    /// Forgets what is too old, oldest first.
+    fn age(&mut self, now: Instant, keep: Duration) {
         while let Some((old, at)) = self.order.front() {
-            if now.duration_since(*at) < keep
-                && most.is_none_or(|most| (self.order.len() as u64) < u64::from(most))
-            {
+            if now.duration_since(*at) < keep {
                 break;
             }
             let old = old.clone();
             self.order.pop_front();
             self.seen.remove(&old);
         }
+    }
+
+    /// Whether `digest` was taken and has not yet aged out.
+    fn contains(&mut self, digest: &str, now: Instant, keep: Duration) -> bool {
+        self.age(now, keep);
+        self.seen.contains(digest)
+    }
+
+    /// Records the digests of a token that was taken; false when one was already.
+    fn record(
+        &mut self,
+        digests: &[String],
+        now: Instant,
+        keep: Duration,
+        most: Option<u32>,
+    ) -> bool {
+        self.age(now, keep);
+        if digests.iter().any(|digest| self.seen.contains(digest)) {
+            return false;
+        }
         if most == Some(0) {
             return true;
         }
-        if !self.seen.insert(digest.clone()) {
-            return false;
+        for digest in digests {
+            self.seen.insert(digest.clone());
+            self.order.push_back((digest.clone(), now));
         }
-        self.order.push_back((digest, now));
+        // Past the most it keeps, the oldest is forgotten.
+        while most.is_some_and(|most| self.order.len() as u64 > u64::from(most)) {
+            if let Some((old, _)) = self.order.pop_front() {
+                self.seen.remove(&old);
+            }
+        }
         true
     }
 }
@@ -219,15 +257,12 @@ impl Engine {
             return done(Verdict::Invalid);
         }
         let now = Instant::now();
+        let keep = Duration::from_secs(u64::from(config.clock_skew_seconds) * 2);
+        let most = config.replay_cache_entries.get();
+        let digest = secret::hash_bytes(&token);
         let mut state = self.lock();
         state.pending.retain(|_, pending| pending.deadline > now);
-        let keep = Duration::from_secs(u64::from(config.clock_skew_seconds) * 2);
-        if !state.replays.insert(
-            secret::hash_bytes(&token),
-            now,
-            keep,
-            config.replay_cache_entries.get(),
-        ) {
+        if state.replays.contains(&digest, now, keep) {
             return done(Verdict::Invalid);
         }
         let binding = match (config.channel_binding, negotiation.channel_binding.as_ref()) {
@@ -237,20 +272,21 @@ impl Engine {
         if config.channel_binding == ChannelBinding::Required && binding.is_none() {
             return done(Verdict::Invalid);
         }
-        let (mut context, legs) = match negotiation.context {
+        let (mut context, legs, mut digests) = match negotiation.context {
             Some(key) => {
                 let Some(pending) = state.pending.remove(&key) else {
                     return done(Verdict::Invalid);
                 };
-                (pending.context, pending.legs + 1)
+                (pending.context, pending.legs + 1, pending.digests)
             }
             None => {
                 if !config.ntlm && token.starts_with(NTLM_SIGNATURE) {
                     return done(Verdict::Unknown);
                 }
-                (self.acceptor.begin()?, 1)
+                (self.acceptor.begin()?, 1, Vec::new())
             }
         };
+        digests.push(digest);
         if !config.max_legs.allows(legs as usize) {
             return done(Verdict::Invalid);
         }
@@ -258,6 +294,7 @@ impl Engine {
         drop(state);
         match context.step(&token, binding) {
             Err(Refused::Rejected) => done(Verdict::Invalid),
+            Err(Refused::NotMine) => done(Verdict::Unknown),
             Err(Refused::Failed(failure)) => Err(failure),
             Ok(Progress::More(reply)) => {
                 let key = secret::identifier().map_err(|message| error::internal(&message))?;
@@ -271,6 +308,7 @@ impl Engine {
                         context,
                         legs,
                         deadline: now + Duration::from_secs(u64::from(config.context_seconds)),
+                        digests,
                     },
                 );
                 Ok(NegotiationStep::Continue(Continuation {
@@ -279,23 +317,55 @@ impl Engine {
                 }))
             }
             Ok(Progress::Done(reply, established)) => {
-                Ok(NegotiationStep::Done(self.finish(reply, &established)))
+                let finished = self.finish(reply, &established)?;
+                if matches!(finished.verdict, Verdict::Valid(_))
+                    && !self.lock().replays.record(&digests, now, keep, most)
+                {
+                    // Another exchange with the same token was taken first.
+                    return done(Verdict::Invalid);
+                }
+                Ok(NegotiationStep::Done(finished))
             }
         }
     }
 
     /// What a completed context is held to.
-    fn finish(&self, reply: Vec<u8>, established: &Established) -> Negotiated {
+    fn finish(
+        &self,
+        reply: Vec<u8>,
+        established: &Established,
+    ) -> Result<Negotiated, ProviderError> {
         let config = &self.config;
-        let refused = |verdict| Negotiated::of(verdict);
+        let refused = |verdict| Ok(Negotiated::of(verdict));
         if !established.kerberos && !config.ntlm {
-            return refused(Verdict::Invalid);
+            // The client has no Kerberos, like one that sent a raw NTLM token: not ours.
+            return refused(Verdict::Unknown);
         }
         if config.channel_binding == ChannelBinding::Required && !established.bound {
+            if !established.binding_reported {
+                return Err(error::unsupported(
+                    "this platform does not report whether the client's channel binding matched",
+                ));
+            }
+            return refused(Verdict::Invalid);
+        }
+        // The key that opened the ticket is the service's own word for what the ticket is for:
+        // it must be a name served here. The name the client's ticket carries in the clear is a
+        // label the client sets: it must be served too, and say the realm of that key.
+        if let Some(opened) = &established.opened
+            && !names_target(&self.service_names, opened)
+        {
             return refused(Verdict::Invalid);
         }
         if let Some(target) = &established.target {
             if !names_target(&self.service_names, target) {
+                return refused(Verdict::Invalid);
+            }
+            if let (Some(label), Some(own)) = (
+                target_realm(target),
+                established.opened.as_deref().and_then(target_realm),
+            ) && !label.eq_ignore_ascii_case(own)
+            {
                 return refused(Verdict::Invalid);
             }
         } else if established.kerberos {
@@ -309,14 +379,11 @@ impl Engine {
         }
         let realm = realm_of(established);
         let allowed = if config.realms.is_empty() {
-            let own = established
-                .service_realm
-                .as_deref()
-                .or_else(|| established.target.as_deref().and_then(target_realm));
-            match (own, realm.as_deref()) {
+            // The service's own realm is the platform's word, never the ticket's. Without
+            // one, nothing matches.
+            match (established.service_realm.as_deref(), realm.as_deref()) {
                 (Some(own), Some(realm)) => own.eq_ignore_ascii_case(realm),
-                (Some(_), None) => false,
-                (None, _) => true,
+                _ => false,
             }
         } else {
             realm.as_deref().is_some_and(|realm| {
@@ -349,7 +416,7 @@ impl Engine {
                 claims.values.insert(name.to_owned(), vec![value.clone()]);
             }
         }
-        Negotiated {
+        Ok(Negotiated {
             verdict: Verdict::Valid(Lookup {
                 by: by.to_owned(),
                 value,
@@ -357,6 +424,6 @@ impl Engine {
             }),
             token: (!reply.is_empty()).then(|| reply.into()),
             expires_unix: established.expires_unix,
-        }
+        })
     }
 }

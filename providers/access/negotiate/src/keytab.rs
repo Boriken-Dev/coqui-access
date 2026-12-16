@@ -19,7 +19,9 @@ pub(crate) fn http_principals(bytes: &[u8]) -> Result<Vec<String>, &'static str>
         }
         if size > 0
             && let Some(principal) = principal(&bytes[at..at + length])
-            && principal.starts_with("HTTP/")
+            && principal
+                .get(..5)
+                .is_some_and(|head| head.eq_ignore_ascii_case("HTTP/"))
             && !found.contains(&principal)
         {
             found.push(principal);

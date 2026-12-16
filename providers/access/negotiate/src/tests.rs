@@ -21,6 +21,7 @@ enum Leg {
     More(Vec<u8>),
     Done(Vec<u8>, Established),
     Reject,
+    NotMine,
     Fail,
 }
 
@@ -32,6 +33,8 @@ struct Seen {
 
 struct Scripted {
     legs: Vec<Leg>,
+    /// How the exchanges after the first are scripted, one entry each, the last for every one after.
+    later: Option<Vec<Vec<Leg>>>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -42,9 +45,15 @@ struct ScriptedContext {
 
 impl Acceptor for Scripted {
     fn begin(&self) -> Result<Box<dyn Context>, ProviderError> {
-        self.seen.lock().unwrap().begun += 1;
+        let mut seen = self.seen.lock().unwrap();
+        seen.begun += 1;
+        let legs = match &self.later {
+            Some(later) if seen.begun > 1 => later[(seen.begun - 2).min(later.len() - 1)].clone(),
+            _ => self.legs.clone(),
+        };
+        drop(seen);
         Ok(Box::new(ScriptedContext {
-            legs: self.legs.clone().into(),
+            legs: legs.into(),
             seen: self.seen.clone(),
         }))
     }
@@ -61,6 +70,7 @@ impl Context for ScriptedContext {
             Leg::More(reply) => Ok(Progress::More(reply)),
             Leg::Done(reply, established) => Ok(Progress::Done(reply, established)),
             Leg::Reject => Err(Refused::Rejected),
+            Leg::NotMine => Err(Refused::NotMine),
             Leg::Fail => Err(Refused::Failed(coqui_access::error::internal(
                 "could not tell",
             ))),
@@ -72,8 +82,11 @@ fn alice() -> Established {
     Established {
         principal: Some("alice@COQUI.TEST".to_owned()),
         target: Some("HTTP/ai6.coqui.test@COQUI.TEST".to_owned()),
+        opened: Some("HTTP/ai6.coqui.test@COQUI.TEST".to_owned()),
+        service_realm: Some("COQUI.TEST".to_owned()),
         kerberos: true,
         bound: true,
+        binding_reported: true,
         expires_unix: Some(1_700_000_000),
         ..Established::default()
     }
@@ -90,6 +103,7 @@ fn scripted(config: NegotiateConfig, legs: Vec<Leg>) -> (Negotiate, Arc<Mutex<Se
     let seen = Arc::new(Mutex::new(Seen::default()));
     let acceptor = Scripted {
         legs,
+        later: None,
         seen: seen.clone(),
     };
     let names = config.service_names.clone();
@@ -227,14 +241,15 @@ fn a_kerberos_context_that_names_no_target_is_invalid() {
 }
 
 #[test]
-fn a_context_that_completes_on_another_package_is_invalid_unless_ntlm_is_on() {
+fn a_context_that_completes_on_another_package_is_unknown_unless_ntlm_is_on() {
     let mut ntlm = alice();
     ntlm.kerberos = false;
     ntlm.principal = None;
     ntlm.downlevel = Some("COQUI\\alice".to_owned());
     ntlm.target = None;
-    ntlm.service_realm = None;
-    assert_eq!(verdict(one(config(), ntlm.clone())), Verdict::Invalid);
+    ntlm.service_realm = Some("COQUI".to_owned());
+    // The client has no Kerberos, like one that sent a raw NTLM token: not this provider's.
+    assert_eq!(verdict(one(config(), ntlm.clone())), Verdict::Unknown);
     let mut on = config();
     on.ntlm = true;
     on.channel_binding = ChannelBinding::Off;
@@ -612,5 +627,130 @@ fn nothing_secret_is_shown() {
     assert!(
         !shown.contains("alice") && !shown.contains("tls-server"),
         "{shown}"
+    );
+}
+
+/// H1: the realm of the service is the one the key that opened the ticket says, never the realm
+/// the ticket carries in the clear, which the client sets.
+#[test]
+fn a_realm_the_ticket_says_does_not_make_a_client_of_that_realm_local() {
+    let mut forged = alice();
+    forged.principal = Some("bob@OTHER.TEST".to_owned());
+    forged.target = Some("HTTP/ai6.coqui.test@OTHER.TEST".to_owned());
+    forged.service_realm = Some("COQUI.TEST".to_owned());
+    assert!(!matches!(verdict(one(config(), forged)), Verdict::Valid(_)));
+    // No realm to hold the client's against is no match, not every match.
+    let mut unsure = alice();
+    unsure.service_realm = None;
+    unsure.target = Some("HTTP/ai6.coqui.test".to_owned());
+    assert_eq!(verdict(one(config(), unsure)), Verdict::Unknown);
+}
+
+/// M2: what the replay cache keeps is what was taken, so a token that was not taken is not held
+/// against the client, and junk cannot push a taken token out.
+#[test]
+fn a_raw_ntlm_negotiate_is_unknown_each_time_it_is_sent() {
+    let ntlm = Negotiation {
+        token: b"NTLMSSP\0\x01\0\0\0".to_vec().into(),
+        ..token(1)
+    };
+    let (provider, _) = scripted(config(), vec![Leg::Reject]);
+    for _ in 0..2 {
+        assert_eq!(
+            verdict(provider.negotiate(ntlm.clone()).unwrap()),
+            Verdict::Unknown
+        );
+    }
+}
+
+#[test]
+fn junk_does_not_push_a_taken_token_out_of_a_full_replay_cache() {
+    let mut config = config();
+    config.replay_cache_entries = Limit::at(2);
+    // The first exchange is taken, the next two are refused by the mechanism, and the mechanism
+    // would take the fourth: a replay of the first, which only this cache can tell.
+    let acceptor = Scripted {
+        legs: vec![Leg::Done(Vec::new(), alice())],
+        later: Some(vec![
+            vec![Leg::Reject],
+            vec![Leg::Reject],
+            vec![Leg::Done(Vec::new(), alice())],
+        ]),
+        seen: Arc::new(Mutex::new(Seen::default())),
+    };
+    let names = config.service_names.clone();
+    let provider = Negotiate::with_acceptor(config, names, Box::new(acceptor));
+    assert!(matches!(
+        verdict(provider.negotiate(token(1)).unwrap()),
+        Verdict::Valid(_)
+    ));
+    // Two tokens the mechanism refuses; neither is kept.
+    for byte in [2, 3] {
+        assert_eq!(
+            verdict(provider.negotiate(token(byte)).unwrap()),
+            Verdict::Invalid
+        );
+    }
+    assert_eq!(
+        verdict(provider.negotiate(token(1)).unwrap()),
+        Verdict::Invalid
+    );
+}
+
+/// M1: the key that opened the ticket must be a name served here, whatever the ticket says in
+/// the clear; and the label must name the realm of that key.
+#[test]
+fn the_key_that_opened_the_ticket_must_be_a_served_name() {
+    // The label says a served name, the key that opened it is another service's.
+    let mut relabelled = alice();
+    relabelled.opened = Some("HOST/ai6.coqui.test@COQUI.TEST".to_owned());
+    assert_eq!(verdict(one(config(), relabelled)), Verdict::Invalid);
+    // Two names of one key: the key's name is served, and so is the label.
+    let mut alias = alice();
+    alias.target = Some("HTTP/alias.coqui.test@COQUI.TEST".to_owned());
+    let mut both = config();
+    both.service_names.push("HTTP/alias.coqui.test".to_owned());
+    assert!(matches!(
+        verdict(one(both.clone(), alias.clone())),
+        Verdict::Valid(_)
+    ));
+    // Listed only as the label: the key that opened it is not served.
+    let mut only_alias = config();
+    only_alias.service_names = vec!["HTTP/alias.coqui.test".to_owned()];
+    assert_eq!(verdict(one(only_alias, alias)), Verdict::Invalid);
+    // A label that names another realm than the key's is a forgery.
+    let mut other = alice();
+    other.target = Some("HTTP/ai6.coqui.test@OTHER.TEST".to_owned());
+    assert_eq!(verdict(one(config(), other)), Verdict::Invalid);
+}
+
+/// L1: a platform that does not report the binding cannot say `required` is met.
+#[test]
+fn required_is_unsupported_where_the_platform_reports_no_binding_result() {
+    let mut unreported = alice();
+    unreported.bound = false;
+    unreported.binding_reported = false;
+    let (provider, _) = scripted(config(), vec![Leg::Done(Vec::new(), unreported.clone())]);
+    let error = provider.negotiate(token(1)).unwrap_err();
+    assert_eq!(
+        error.status,
+        coqui_access::guatiao::Status::GUATIAO_ERR_UNSUPPORTED
+    );
+    // `when-sent` and `off` need no such report.
+    let mut when_sent = config();
+    when_sent.channel_binding = ChannelBinding::WhenSent;
+    assert!(matches!(
+        verdict(one(when_sent, unreported)),
+        Verdict::Valid(_)
+    ));
+}
+
+/// A client with no Kerberos at all is not this provider's, and is told so.
+#[test]
+fn a_client_that_offers_no_kerberos_is_unknown() {
+    let (provider, _) = scripted(config(), vec![Leg::NotMine]);
+    assert_eq!(
+        verdict(provider.negotiate(token(1)).unwrap()),
+        Verdict::Unknown
     );
 }
