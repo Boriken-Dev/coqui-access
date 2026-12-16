@@ -95,3 +95,28 @@ each a count or `none`, each defaulting), `scope_kinds: [string]`,
 `roles: [{ name, actions: [string] }]`, `rules: [{ subject, scope, role, propagate? }]`
 (`propagate` defaults to `true`), all optional
 (default: deny everything). An invalid policy is `GUATIAO_ERR_BAD_VALUE` at build time.
+
+## Semantics
+
+The role table is first-match, and stays so (decided 2026-12-16): the first rule whose
+subject and scope match decides the whole request, and when its role lacks the action the
+answer is deny. A later rule never rescues it, and a child narrows its parent's grant with a
+rule placed before the parent's. No `most_specific` walk: "the deeper level replaces" would
+change who may act under a policy written for first-match.
+
+It is evaluated by `coqui-access-acl` in `Mode::FirstMatch` (the first applicable entry
+decides every right; an allow grants the rights it names and refuses the rest). A policy
+compiles once, at `build`/`new`:
+
+- one `RightsSchema`: every distinct action of every role is a right, every role an alias over
+  its actions (names are prefixed so a role and an action of one name never collide);
+- one allow `Entry` per rule, in rule order, its principal the rule's subject, its rights the
+  role's alias.
+
+A request compiles to the entries whose scope applies, kept in rule order: `*`, the
+request's `resource` as an exact string, or (when the rule propagates) one of its
+`ancestors`. The wanted right is the request's action; an action no role names is a right the
+schema lacks, so it is denied. `ancestors` beyond `limits.ancestors` stay an error, never a denial.
+
+Why `Mode::Ordered` does not do it alone: it decides each right by the first entry naming
+it, so a rule whose role lacks the action does not stop a later rule from granting it.
