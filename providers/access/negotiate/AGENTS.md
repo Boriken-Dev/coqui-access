@@ -70,7 +70,8 @@ The provider refuses no value of these settings. They are described field by fie
   listed here.
 - `realms`: empty is the service's own realm (the realm of the ticket's service name; on Windows
   the machine's DNS domain). A client of another realm is `Unknown`.
-- `lookup`: `name` is the user part (`alice`), `principal` is `alice@REALM`, both answered as
+- `lookup`: `name` is the user part (`alice`; the realm is dropped, so `alice@A` and `alice@B` are
+  one account unless `realms` allows one), `principal` is `alice@REALM`, both answered as
   `by: "name"`; `downlevel` is `DOMAIN\alice` (`by: "name"`) and `sid` the security identifier
   (`by: "id"`), Windows only (`unsupported` at build elsewhere). The `Lookup` also carries
   `claims`: `principal`, `realm`, and on Windows `downlevel` and `sid`.
@@ -93,8 +94,10 @@ The provider refuses no value of these settings. They are described field by fie
 ## Behaviour
 
 - `negotiate` is one leg. A partial context is kept inside the provider under
-  `coqui_access_kit::secret::identifier()` and returned as `Continue`; every kind instance of one
-  provider shares them. A returned `context` is used once.
+  `coqui_access_kit::secret::identifier()` and returned as `Continue`. It lives in memory, in the
+  instance that started it, with the replay cache: every leg of an exchange must reach that
+  instance, so behind several gateways a client's legs need sticky routing. A returned `context`
+  is used once.
 - `Done(Invalid)`: an empty or oversize token, an unknown or expired `context`, more than
   `max_legs` legs, a replayed token, a token the mechanism refuses (a bad ticket, a binding that
   does not match, a ticket for a service the keytab holds no key for), a service name not in
@@ -105,10 +108,25 @@ The provider refuses no value of these settings. They are described field by fie
 - `Done(Valid(lookup))` carries the reply token (mutual authentication) and the context's expiry.
   No delegation is requested; a credential delivered anyway is released unused.
 - `Err`: the platform could not find out (credentials gone, no memory), or `busy`.
-- The service name checked is the ticket's own, read from the plaintext head of the first token,
-  because GSSAPI names the key that opened it, which is one name for every name that shares the
-  key. It is a label the client sets: it narrows which names of one key are taken and proves
-  nothing the key does not. Windows reports the client-specified target.
+- Linux names a ticket twice, and both must be a name in `service_names` (and, with the keytab,
+  `opened` is the boundary): the **key that opened it** (GSSAPI's own word, `HTTP/host@REALM`,
+  which is one name for every name that shares the key), and the **label** the ticket carries in
+  the clear, read from the head of whichever leg holds it, which the client sets and which narrows
+  which names of one key are taken. The label must name the realm of the key, a Kerberos context
+  whose label cannot be read is `Invalid`, and the service's realm for the realm check is the
+  key's, never the label's. The keytab is the boundary: it should hold only this service's keys
+  (every key in it opens tickets), and a ticket for another service's key is refused only by the
+  names. Windows reports the client-specified target.
+- Where a platform does not report whether the client's channel binding matched (Windows, if
+  SSPI leaves its result buffer unfilled), `required` answers `GUATIAO_ERR_UNSUPPORTED` instead
+  of refusing every client. `when-sent` and `off` do not need the report.
+- A client that offers no Kerberos (a SPNEGO token listing only NTLM, or a context that completes
+  on another package) with `ntlm` off is `Unknown`, as a raw NTLM token is. A bare Kerberos token
+  with no SPNEGO around it is `Invalid`.
+- The replay cache keeps digests of the bytes of tokens that were **taken**, nothing else (a
+  refused or fallen-back token is not recorded, so junk cannot push one out). It is a byte-level
+  extra: a token wrapped again passes it, and the mechanism's own authenticator cache is the real
+  defence.
 - `Debug` shows no token, name or context. A secret never reaches an error message.
 - The tests use no real credential: the Linux test runs a throwaway KDC in a container
   (`COQUI_TEST_KRB5=podman cargo test -p coqui-access-negotiate --test mit_kdc -- --ignored`),

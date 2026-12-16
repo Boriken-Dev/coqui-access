@@ -26,16 +26,17 @@ pub use config::{
     NegotiateConfig,
 };
 
-/// Whether this build can accept Kerberos tokens: Windows (SSPI) and Unix with MIT or Heimdal
-/// GSSAPI.
+/// Whether this build can accept Kerberos tokens: Windows (SSPI) and Linux with MIT Kerberos'
+/// GSSAPI. Other platforms, and other GSSAPI implementations, are not supported.
 pub const SUPPORTED: bool = os::SUPPORTED;
 
 /// Kerberos and SPNEGO tokens, accepted through the operating system.
 ///
 /// Offers [`Negotiator`], and [`Authenticator`] only to say what it takes: its `authenticate`
 /// answers `Unknown`. Calls block on the operating system, so a host calls them from a blocking
-/// thread. Exchanges that wait for a leg are kept in the provider, so every kind instance of one
-/// provider shares them.
+/// thread. An exchange that waits for a leg, and the replay cache, are kept in memory by the
+/// instance that started them: every leg of an exchange goes to the same instance, so behind
+/// several gateways a client's legs must be routed to one.
 #[derive(Debug, Provider)]
 #[provider(
     Authenticator,

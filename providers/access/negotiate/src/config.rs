@@ -20,7 +20,9 @@ pub const DEFAULT_REPLAY_CACHE_ENTRIES: Limit = Limit::at(65_536);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Leaf)]
 #[map(rename_all = "kebab-case")]
 pub enum LookupBy {
-    /// The user part of the principal: `alice` for `alice@REALM`. Answers `by: "name"`.
+    /// The user part of the principal: `alice` for `alice@REALM`. Answers `by: "name"`. The
+    /// realm is dropped, so `alice@A` and `alice@B` are one account: allow only the realms that
+    /// are (`realms`), or look up by `principal`.
     #[default]
     Name,
     /// The whole principal: `alice@REALM`. Answers `by: "name"`.

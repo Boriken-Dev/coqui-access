@@ -1,5 +1,6 @@
 //! SSPI: the `Negotiate` package as a server. Every `unsafe` of the crate is in this file.
 
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::Arc;
 
@@ -13,11 +14,11 @@ use windows_sys::Win32::Security::Authentication::Identity::{
     ASC_REQ_ALLOCATE_MEMORY, ASC_REQ_CONNECTION, AcceptSecurityContext, AcquireCredentialsHandleW,
     DeleteSecurityContext, FreeContextBuffer, FreeCredentialsHandle, QueryContextAttributesW,
     QuerySecurityContextToken, SEC_CHANNEL_BINDINGS, SEC_CHANNEL_BINDINGS_RESULT,
-    SEC_CHANNEL_BINDINGS_RESULT_VALID_MATCHED, SECBUFFER_CHANNEL_BINDINGS,
-    SECBUFFER_CHANNEL_BINDINGS_RESULT, SECBUFFER_TOKEN, SECBUFFER_VERSION,
-    SECPKG_ATTR_CLIENT_SPECIFIED_TARGET, SECPKG_ATTR_LIFESPAN, SECPKG_ATTR_NAMES,
-    SECPKG_ATTR_NATIVE_NAMES, SECPKG_ATTR_NEGOTIATION_INFO, SECPKG_CRED_INBOUND, SecBuffer,
-    SecBufferDesc, SecPkgContext_ClientSpecifiedTarget, SecPkgContext_Lifespan,
+    SEC_CHANNEL_BINDINGS_RESULT_VALID_MATCHED, SEC_WINNT_AUTH_IDENTITY_EXW,
+    SEC_WINNT_AUTH_IDENTITY_VERSION, SECBUFFER_CHANNEL_BINDINGS, SECBUFFER_CHANNEL_BINDINGS_RESULT,
+    SECBUFFER_TOKEN, SECBUFFER_VERSION, SECPKG_ATTR_CLIENT_SPECIFIED_TARGET, SECPKG_ATTR_LIFESPAN,
+    SECPKG_ATTR_NAMES, SECPKG_ATTR_NATIVE_NAMES, SECPKG_ATTR_NEGOTIATION_INFO, SECPKG_CRED_INBOUND,
+    SecBuffer, SecBufferDesc, SecPkgContext_ClientSpecifiedTarget, SecPkgContext_Lifespan,
     SecPkgContext_NamesW, SecPkgContext_NativeNamesW, SecPkgContext_NegotiationInfoW,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -33,6 +34,8 @@ use crate::engine::{Acceptor, Context, Established, Progress, Refused};
 
 /// `SECURITY_NATIVE_DREP`.
 const NATIVE_DREP: u32 = 0x10;
+/// `SEC_WINNT_AUTH_IDENTITY_UNICODE`.
+const AUTH_IDENTITY_UNICODE: u32 = 2;
 /// Seconds between 1601-01-01 and 1970-01-01.
 const FILETIME_EPOCH_SECONDS: i64 = 11_644_473_600;
 
@@ -107,21 +110,45 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
     let package = wide("Negotiate");
     let mut handle = SecHandle::default();
     let mut expiry = 0i64;
-    // SAFETY: every pointer is valid for the call; the credentials are the process's own
-    // inbound ones, which for a service account are the machine's or the service's.
-    let status = unsafe {
-        AcquireCredentialsHandleW(
-            ptr::null(),
-            package.as_ptr(),
-            SECPKG_CRED_INBOUND,
-            ptr::null(),
-            ptr::null(),
-            None,
-            ptr::null(),
-            &mut handle,
-            &mut expiry,
-        )
+    // With NTLM off the package list says so (`!NTLM`), so SPNEGO never picks it; where the
+    // package refuses a list the credentials are the plain ones, and a context that completes on
+    // NTLM is `Unknown` all the same.
+    let mut list = wide("!NTLM");
+    let identity = SEC_WINNT_AUTH_IDENTITY_EXW {
+        Version: SEC_WINNT_AUTH_IDENTITY_VERSION,
+        Length: std::mem::size_of::<SEC_WINNT_AUTH_IDENTITY_EXW>() as u32,
+        Flags: AUTH_IDENTITY_UNICODE,
+        PackageList: list.as_mut_ptr(),
+        PackageListLength: (list.len() - 1) as u32,
+        ..SEC_WINNT_AUTH_IDENTITY_EXW::default()
     };
+    let acquire = |auth: *const c_void, handle: &mut SecHandle, expiry: &mut i64| {
+        // SAFETY: every pointer is valid for the call; the credentials are the process's own
+        // inbound ones, which for a service account are the machine's or the service's; `auth`
+        // is null or the identity above, which outlives the call.
+        unsafe {
+            AcquireCredentialsHandleW(
+                ptr::null(),
+                package.as_ptr(),
+                SECPKG_CRED_INBOUND,
+                ptr::null(),
+                auth,
+                None,
+                ptr::null(),
+                handle,
+                expiry,
+            )
+        }
+    };
+    let mut status = if config.ntlm {
+        acquire(ptr::null(), &mut handle, &mut expiry)
+    } else {
+        acquire(ptr::from_ref(&identity).cast(), &mut handle, &mut expiry)
+    };
+    if status != SEC_E_OK && !config.ntlm {
+        handle = SecHandle::default();
+        status = acquire(ptr::null(), &mut handle, &mut expiry);
+    }
     if status != SEC_E_OK {
         return Err(error::internal(&format!(
             "the Negotiate package gave no inbound credentials (status {status:#x})"
@@ -207,9 +234,10 @@ impl WindowsContext {
         (status == SEC_E_OK).then_some(value)
     }
 
-    fn established(&self, bound: bool) -> Established {
+    fn established(&self, bound: bool, binding_reported: bool) -> Established {
         let mut established = Established {
             bound,
+            binding_reported,
             service_realm: self.service_realm.clone(),
             ..Established::default()
         };
@@ -393,7 +421,10 @@ impl Context for WindowsContext {
             SEC_E_OK => {
                 let bound = binding.is_some()
                     && result.flags & SEC_CHANNEL_BINDINGS_RESULT_VALID_MATCHED != 0;
-                Ok(Progress::Done(reply, self.established(bound)))
+                // The result buffer starts at zero and every value SSPI writes is a flag, so
+                // zero after a call that was given a binding is a buffer it left alone.
+                let reported = binding.is_some() && result.flags != 0;
+                Ok(Progress::Done(reply, self.established(bound, reported)))
             }
             SEC_E_INSUFFICIENT_MEMORY
             | SEC_E_INTERNAL_ERROR
