@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui-access-ldap` bounds every step of a login and pools the search account's connections.** Logins through the provider hung
+  past ten seconds and returned nothing while the gateway held dozens of open LDAPS connections: ldap3's `with_timeout` covers the
+  next operation only, so the limit was spent on the bind and every search had none, and each login opened a connection of its own.
+  Now connect (resolving the host and the TCP connection), TLS (the handshake and StartTLS), bind (every leg of a SASL bind) and
+  search each have a limit: `timeout_seconds` (10) is the default of all four, and `connect_timeout_seconds`, `tls_timeout_seconds`,
+  `bind_timeout_seconds` and `search_timeout_seconds` set one. A step that runs out fails the call with `directory <host>: <step> timed
+  out after <n> s` (other failures `directory <host>: <step> failed: <reason>`), never an empty success. The search account's
+  connections are a pool: `pool_size` (4) at most at once, each read-checked before it is reused and replaced if dead, closed after
+  `pool_idle_seconds` (60; 0 keeps none), and a call that finds all in use waits `pool_wait_seconds` (default `timeout_seconds`) and
+  fails with `directory <host>: pool timed out after <n> s`. A person's simple bind uses a leased connection, which is bound as the
+  search account again before it returns to the pool (closed instead when that cannot be done). Tests run the provider against a
+  loopback stand-in that accepts TCP and stops answering.
+
 - **`coqui-roles` is evaluated by `coqui-access-acl`, and its policy has a `mode`.** The role table compiles to one rights schema
   (actions as rights, roles as aliases) and one allow entry per rule, and runs in `coqui-access-acl`'s new `first_match` mode, so
   the hand-written evaluator is gone and every decision is the one the first-match rule list gave. `RolePolicy::mode` (policy key

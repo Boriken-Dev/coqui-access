@@ -61,3 +61,35 @@ what is set off its default, with any TLS option past the default policy (`Tls`)
 Nothing else about a bind method is checked behind the operator's back: a value that cannot work
 (a bind DN with `gssapi`, `external` with no certificate, an address for a Kerberos name, a malformed
 NTLM name) is a configuration error; the rest is the operator's choice.
+
+## Timeouts and the connection pool
+
+A directory that accepts a connection and then stops answering must fail a login, not hold it. Every step has
+its own limit, in seconds, and `timeout_seconds` (10) is the default of all of them:
+
+| Setting | The step | Default |
+| --- | --- | --- |
+| `connect_timeout_seconds` | resolving the host and opening the TCP connection | `timeout_seconds` |
+| `tls_timeout_seconds` | the TLS handshake, and the StartTLS exchange before it | `timeout_seconds` |
+| `bind_timeout_seconds` | a bind of any method, every leg of a SASL bind | `timeout_seconds` |
+| `search_timeout_seconds` | the wait for each answer to a search | `timeout_seconds` |
+| `pool_wait_seconds` | the wait for a free pooled connection | `timeout_seconds` |
+
+A step that runs out of its time fails the sign-in or the lookup with an error that names the directory (the
+URL's host) and the step, for example `directory dc.example.org: bind timed out after 10 s`; it is never an
+empty success, and a host reads it as "could not find out", not as "denied". `ldapi://` has no connect or TLS step.
+
+The search account's connections are a pool, shared by every sign-in and lookup of the provider:
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `pool_size` | the most connections open at once, in use or idle | 4 |
+| `pool_wait_seconds` | how long a call waits for one when all are in use | `timeout_seconds` |
+| `pool_idle_seconds` | how long an unused connection is kept; 0 keeps none, so every call opens and closes its own | 60 |
+
+A connection is read-checked (the directory's root entry, within the search limit) before it is reused, and
+replaced if it does not answer, so a restart or a firewall's idle timeout costs one connection and no failed
+sign-in. A person's simple bind runs on the leased connection, which is then bound as the search account again
+before it goes back; a connection whose search account binds by `gssapi`, `ntlm` or `external`, or whose rebind
+failed, is closed instead, so a connection bound as a person is never reused. A person's NTLM bind uses a
+connection of its own, outside the pool and under the same limits.
