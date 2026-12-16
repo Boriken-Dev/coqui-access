@@ -13,6 +13,7 @@ with [Guatiao](https://github.com/Boriken-Dev/guatiao).
 | `coqui_accounts` | Optional: list, put and remove accounts, and list unaccepted peers. |
 | `coqui_sign_in_policy` | Which methods may this sign-in use, and what does it still need? |
 | `coqui_challenger` | Optional: the challenge a method's answer is bound to (a passkey's). |
+| `coqui_negotiator` | Optional: a Kerberos or SPNEGO token, over one or more legs. |
 
 A host asks authenticators in order until one knows the credentials, resolves the lookup
 through a directory, and asks an authorizer. Kind names and the floor hashes of their
@@ -27,6 +28,7 @@ methods are a pinned contract; providers are built against the host's Guatiao re
 | `coqui_access_ldap` | nothing; asks LDAP or Active Directory | name and password |
 | `coqui_access_proxy` | nothing; trusts a reverse proxy | request headers |
 | `coqui_access_system` | nothing; asks the operating system (PAM and NSS, or Windows logon) | name and password |
+| `coqui_access_negotiate` | nothing; accepts Kerberos through SSPI or MIT GSSAPI | a Kerberos or SPNEGO token |
 | `coqui_access_totp` | one-time code secrets and recovery code digests, in any table | a code from an authenticator app |
 | `coqui_access_mtls` | peer certificate fingerprints or public keys, in any table | a verified certificate |
 | `coqui_access_passkey` | passkeys (WebAuthn public keys) and the challenges waiting, in any table | a challenge and the browser's signed answer |
@@ -41,6 +43,8 @@ whose `source` object says where the records live.
 sign-in may use from where it is made, and when to ask for a second step.
 [Binding to a directory](ldap.md) says how the LDAP provider binds (password, Kerberos, NTLM, client
 certificate) and what each asks of the server and the build.
+[Kerberos sign-in](negotiate.md) says how the Negotiate provider takes a ticket, what it checks and what
+each setting does.
 [Claims and the matcher](identity.md) tie what an authenticator obtained (a certificate's
 names, in full) to an account in a directory, by templates and LDAP filters with every value
 escaped, and by pins kept in a per-user file or a table.

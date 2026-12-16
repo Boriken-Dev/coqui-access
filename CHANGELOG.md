@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui-access-negotiate` accepts Kerberos and SPNEGO tokens, the HTTP `Negotiate` scheme's credential, and `coqui_negotiator` is a
+  new kind.** `Negotiator::negotiate(Negotiation) -> NegotiationStep` takes one leg of an exchange and answers `Continue` (the token
+  for the client and the pending `context`) or `Done` (a verdict, the last token and the context's expiry). It is a kind of its own and
+  not a method of `Authenticator`, because appending to a kind that exists changes its floor hash and refuses every provider built
+  before; the six pinned hashes are unchanged and the new one is pinned. `takes::NEGOTIATE` and `methods::NEGOTIATE` name it. The
+  provider accepts through SSPI on Windows and MIT GSSAPI on Linux (the keytab is a credential store of its own, never
+  `KRB5_KTNAME`), and checks the client's realm, machine accounts, the service name the ticket was issued for (read from the ticket,
+  since GSSAPI names the key and not the name), the package the context completed on, a TLS channel binding (`required`, `when-sent`
+  or `off`) and a replay cache of token digests, with bounded legs, tokens and pending exchanges. Its settings derive
+  `coqui_builder::Describe` and no value of them is refused. A throwaway MIT KDC in a container tests the Linux path; the Windows
+  tests send tokens that name nobody.
+
 - **`coqui-access-ldap` bounds every step of a login and pools the search account's connections.** Logins through the provider hung
   past ten seconds and returned nothing while the gateway held dozens of open LDAPS connections: ldap3's `with_timeout` covers the
   next operation only, so the limit was spent on the bind and every search had none, and each login opened a connection of its own.

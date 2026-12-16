@@ -1,10 +1,67 @@
 # coqui-access-negotiate
 
-Kerberos and SPNEGO sign-in for the HTTP `Negotiate` scheme. A browser or tool on a domain-joined
-machine sends a token made for this service; the provider accepts it through the operating
-system (SSPI on Windows, GSSAPI on Unix) and answers who the client is. It offers the
-`coqui_negotiator` kind, and the `coqui_authenticator` kind only to say what it takes
-(`negotiate`).
+[![Version](https://img.shields.io/badge/version-0.1.0--dev-blue.svg)](https://github.com/Boriken-Dev/coqui-access/blob/main/CHANGELOG.md#unreleased)
+[![Rust version](https://img.shields.io/badge/rust-1.89%2B-blue.svg)](https://github.com/Boriken-Dev/coqui-access/blob/main/Cargo.toml)
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](https://github.com/Boriken-Dev/coqui-access/blob/main/LICENSE)
 
-Settings are described field by field (`NegotiateConfig`), so a host compares them against the
-profile a person chose. The provider refuses no value of them.
+**Kerberos and SPNEGO sign-in** for the HTTP `Negotiate` scheme. A browser or tool on a
+domain-joined machine sends a token its operating system made for this service; the provider
+accepts it through the operating system and answers who the client is. Nothing is typed: the
+client's ticket is the credential.
+
+## Features
+
+- **Two kinds** — `coqui_negotiator` takes the token, over one or more legs, and answers the next
+  token or the end; `coqui_authenticator` is offered only to say what it takes (`negotiate`), and
+  its `authenticate` answers `Unknown`.
+- **SSPI on Windows, MIT GSSAPI on Linux** — `AcceptSecurityContext` with the `Negotiate`
+  package; `gss_accept_sec_context` with the keytab as a credential store of this provider's own
+  (never `KRB5_KTNAME`). Other platforms answer `unsupported` at build.
+- **Checked after the mechanism** — the client's realm, the service name the ticket was issued
+  for, machine accounts, the package the context completed on (Kerberos, unless `ntlm`) and the
+  TLS channel binding (RFC 5929 `tls-server-end-point`).
+- **A replay cache of its own** over token digests, and bounded legs, token sizes and pending
+  exchanges.
+- **Settings are described, not judged** — `NegotiateConfig` derives `coqui_builder::Describe`, so
+  a host compares a value against the profile a person chose. The provider refuses no value.
+
+## Installation
+
+```bash
+cargo add coqui-access-negotiate --git https://github.com/Boriken-Dev/coqui-access
+```
+
+On Linux the build needs MIT Kerberos' development files (`krb5-devel`, `libkrb5-dev`) and
+libclang (bindgen builds `libgssapi-sys`). Windows needs nothing.
+
+## Use
+
+```rust,no_run
+use coqui_access::{Negotiation, NegotiationStep, Negotiator, Verdict};
+use coqui_access_negotiate::{Negotiate, NegotiateConfig};
+
+let mut config = NegotiateConfig::default();
+config.keytab = Some("/run/credentials/unit/service.keytab".to_owned());
+config.service_names = vec!["HTTP/service.example.org".to_owned()];
+let provider = Negotiate::new(config).unwrap();
+
+// The client's `Authorization: Negotiate <base64>`, decoded, and the TLS connection's binding.
+let token: Vec<u8> = Vec::new();
+let binding = b"tls-server-end-point:...".to_vec();
+let step = provider.negotiate(Negotiation {
+    token: token.into(),
+    channel_binding: Some(binding.into()),
+    ..Negotiation::default()
+}).unwrap();
+match step {
+    NegotiationStep::Done(done) => match done.verdict {
+        Verdict::Valid(lookup) => { /* look `lookup` up in a directory; send done.token back */ }
+        Verdict::Invalid => { /* 401 */ }
+        Verdict::Unknown => { /* not this provider's: fall back to another method */ }
+    },
+    NegotiationStep::Continue(next) => { /* send next.token; return next.context with the answer */ }
+}
+```
+
+`docs/negotiate.md` in the repository describes the exchange, each setting, and what is checked
+where.

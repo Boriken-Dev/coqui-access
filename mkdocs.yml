@@ -32,6 +32,7 @@ nav:
   - Sign-in policy: sign-in.md
   - Credential to account: identity.md
   - Binding to a directory: ldap.md
+  - Kerberos sign-in: negotiate.md
   - Rust API: https://boriken-dev.github.io/coqui-access/rust/index.html
 
 markdown_extensions:
