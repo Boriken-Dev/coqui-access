@@ -686,6 +686,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "coqui-access-negotiate-plugin"
+version = "0.1.0"
+dependencies = [
+ "coqui-access",
+ "coqui-access-negotiate",
+ "guatiao",
+ "guatiao-serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "coqui-access-passkey"
 version = "0.1.0"
 dependencies = [
