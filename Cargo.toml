@@ -21,21 +21,21 @@ coqui-access = { path = "crates/coqui-access" }
 coqui-access-kit = { path = "crates/coqui-access-kit" }
 coqui-access-acl = { path = "crates/coqui-access-acl" }
 # Address and network lists, at the commit coqui-peer-tls depends on, so a build has one.
-coqui-net-acl = { git = "https://github.com/Boriken-Dev/coqui-net-acl", rev = "5dde160a0e116d6f1486f717cc44448ad3415f5b" }
+coqui-net-acl = { git = "https://github.com/Boriken-Dev/coqui-net-acl", rev = "7c0698359da28a177a159d0f25e25ed0ae5eae7c" }
 # The waiting queue's bounds, at the commit coqui-peer-tls depends on.
-coqui-peer = { git = "https://github.com/Boriken-Dev/coqui-peer", rev = "b3129d7491a8d041f7e03b483f0bdf5b48abe6fb" }
-coqui-peer-tls = { git = "https://github.com/Boriken-Dev/coqui-peer-tls", rev = "f0a039db2879cc1fbd0c7fa6ff1dae398514e0d4" }
+coqui-peer = { git = "https://github.com/Boriken-Dev/coqui-peer", rev = "77490317988a2e90b72f3a877e321f16a7f6271b" }
+coqui-peer-tls = { git = "https://github.com/Boriken-Dev/coqui-peer-tls", rev = "8244831bf9904413f0ddcd68e27bcd5528ceada1" }
 coqui-roles = { path = "crates/coqui-roles" }
 coqui-access-signin = { path = "crates/coqui-access-signin" }
 coqui-access-claims = { path = "crates/coqui-access-claims" }
 # Settings types: described field by field, read through guatiao-builder's `Described`.
-coqui-builder = { git = "https://github.com/Boriken-Dev/coqui-builder", rev = "fe34266ebf4d5d80ea083bfe28b7683304587fda", features = ["derive"] }
+coqui-builder = { git = "https://github.com/Boriken-Dev/coqui-builder", rev = "8b640c314b7a08abaf7e58c66c04c818b4f32ad9", features = ["derive"] }
 
 # guatiao main, pinned until a release carries what these crates use.
-guatiao = { git = "https://github.com/Boriken-Dev/guatiao", rev = "b45fd7131dc44887eae3a72eefc061f8b9bda4c3" }
-guatiao-builder = { git = "https://github.com/Boriken-Dev/guatiao", rev = "b45fd7131dc44887eae3a72eefc061f8b9bda4c3" }
+guatiao = { git = "https://github.com/Boriken-Dev/guatiao", rev = "11500898fa95bf9155da8ed524d183c87951d83e" }
+guatiao-builder = { git = "https://github.com/Boriken-Dev/guatiao", rev = "11500898fa95bf9155da8ed524d183c87951d83e" }
 # No format by default: the kit names none, and each plugin brings its own.
-guatiao-serde = { git = "https://github.com/Boriken-Dev/guatiao", rev = "b45fd7131dc44887eae3a72eefc061f8b9bda4c3", default-features = false }
+guatiao-serde = { git = "https://github.com/Boriken-Dev/guatiao", rev = "11500898fa95bf9155da8ed524d183c87951d83e", default-features = false }
 
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 # The formats the plugins write their file tables in; no library crate names one.
