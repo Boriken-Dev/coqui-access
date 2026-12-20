@@ -660,7 +660,7 @@ impl Passkeys {
         let builder = self
             .core
             .new_challenge_register_builder(&handle, name, display_name)
-            .map_err(|_| error::bad_value("that account cannot register a passkey"))?
+            .map_err(|_| ProviderError::bad_value("that account cannot register a passkey"))?
             .attestation(self.attestation.preference())
             .user_verification_policy(self.user_verification.policy())
             .credential_algorithms(algorithms)
@@ -685,7 +685,7 @@ impl Passkeys {
             .as_deref()
             .is_some_and(|label| !self.limits.allows_display_name(label))
         {
-            return Err(error::bad_value("that display name is not valid"));
+            return Err(ProviderError::bad_value("that display name is not valid"));
         }
         let held = self
             .accounts
@@ -733,36 +733,38 @@ impl Passkeys {
     /// Takes the browser's answer to the registration waiting for `account`.
     fn confirm(&self, account: &AccountPut, text: &str) -> Result<PutOutcome, ProviderError> {
         if !self.max_response_bytes.allows(text.len()) {
-            return Err(error::bad_value("that answer is too large"));
+            return Err(ProviderError::bad_value("that answer is too large"));
         }
         let entry = self
             .pending
             .get(&account.name)
             .map_err(|reason| reason.reading("passkey table"))?
-            .ok_or_else(|| error::not_found("no registration is waiting for that account"))?;
+            .ok_or_else(|| {
+                ProviderError::not_found("no registration is waiting for that account")
+            })?;
         // Whichever call removes the entry owns it: a second answer for it finds none.
         let taken = self
             .pending
             .remove(&account.name)
             .map_err(|reason| reason.writing("passkey table"))?;
         if !taken {
-            return Err(error::not_found(
+            return Err(ProviderError::not_found(
                 "no registration is waiting for that account",
             ));
         }
         let now = self.now();
         if now.saturating_sub(entry.created_unix) > i64::from(self.enrol_seconds) {
-            return Err(error::bad_value("the registration has expired"));
+            return Err(ProviderError::bad_value("the registration has expired"));
         }
         let state: RegistrationState = serde_json::from_str(&entry.state)
             .map_err(|_| error::internal("a waiting registration cannot be read"))?;
         let answer: RegisterPublicKeyCredential = serde_json::from_str(text)
-            .map_err(|_| error::bad_value("that is not a passkey registration"))?;
+            .map_err(|_| ProviderError::bad_value("that is not a passkey registration"))?;
         let credential = self
             .core
             .register_credential(&answer, &state, self.cas.as_ref())
             .map_err(|refused| {
-                error::bad_value(&format!("the registration was refused: {refused}"))
+                ProviderError::bad_value(&format!("the registration was refused: {refused}"))
             })?;
         let credential_id = BASE64URL_NOPAD.encode(credential.cred_id.as_slice());
         let key = serde_json::to_string(&credential)
@@ -772,12 +774,12 @@ impl Passkeys {
             .as_deref()
             .is_some_and(|label| !self.limits.allows_display_name(label))
         {
-            return Err(error::bad_value("that display name is not valid"));
+            return Err(ProviderError::bad_value("that display name is not valid"));
         }
         if let Some(groups) = &account.groups
             && !self.limits.allows_groups(groups)
         {
-            return Err(error::bad_value("those groups are not valid"));
+            return Err(ProviderError::bad_value("those groups are not valid"));
         }
         let stored = StoredCredential {
             id: credential_id.clone(),
@@ -830,7 +832,7 @@ impl Passkeys {
         if let Some(groups) = &account.groups
             && !self.limits.allows_groups(groups)
         {
-            return Err(error::bad_value("those groups are not valid"));
+            return Err(ProviderError::bad_value("those groups are not valid"));
         }
         self.edit(&account.name, |held| {
             if let Some(disabled) = account.disabled {
@@ -864,7 +866,7 @@ impl Passkeys {
         if found {
             Ok(PutOutcome::default())
         } else {
-            Err(error::not_found("there is no such account"))
+            Err(ProviderError::not_found("there is no such account"))
         }
     }
 
@@ -908,10 +910,10 @@ impl Passkeys {
         id: &str,
     ) -> Result<PutOutcome, ProviderError> {
         let Some(label) = account.display_name.clone() else {
-            return Err(error::bad_value("a label needs a display name"));
+            return Err(ProviderError::bad_value("a label needs a display name"));
         };
         if !self.limits.allows_display_name(&label) {
-            return Err(error::bad_value("that label is not valid"));
+            return Err(ProviderError::bad_value("that label is not valid"));
         }
         self.edit(&account.name, |held| {
             let Some(credential) = held
@@ -963,14 +965,16 @@ impl Accounts for Passkeys {
     /// `expires_unix` is refused.
     fn put(&self, account: AccountPut) -> Result<PutOutcome, ProviderError> {
         if !self.limits.allows_field(&account.name) {
-            return Err(error::bad_value("an account has a name"));
+            return Err(ProviderError::bad_value("an account has a name"));
         }
         if account.expires_unix.is_some() {
-            return Err(error::bad_value("passkey accounts do not expire"));
+            return Err(ProviderError::bad_value("passkey accounts do not expire"));
         }
         if account.reset {
             if account.secret.is_some() {
-                return Err(error::bad_value("a reset does not come with a secret"));
+                return Err(ProviderError::bad_value(
+                    "a reset does not come with a secret",
+                ));
             }
             return self.reset(&account);
         }
@@ -982,7 +986,7 @@ impl Accounts for Passkeys {
                 } else if let Some(id) = text.strip_prefix("label:") {
                     self.label_credential(&account, id)
                 } else {
-                    Err(error::bad_value(
+                    Err(ProviderError::bad_value(
                         "a secret is the browser's answer, remove:<id> or label:<id>",
                     ))
                 }
@@ -1008,7 +1012,7 @@ impl Accounts for Passkeys {
         if account || waiting {
             Ok(())
         } else {
-            Err(error::not_found("there is no such account"))
+            Err(ProviderError::not_found("there is no such account"))
         }
     }
 

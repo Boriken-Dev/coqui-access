@@ -17,7 +17,7 @@ use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Description, Directory, Lookup,
-    Person, PutOutcome, Verdict, error, takes,
+    Person, PutOutcome, Verdict, takes,
 };
 use coqui_access_kit::{
     KeyHash, Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys,
@@ -349,15 +349,15 @@ impl Accounts for Keys {
     /// stops being taken. A key is never given: it is made here and answered once.
     fn put(&self, account: AccountPut) -> Result<PutOutcome, ProviderError> {
         if !self.limits.allows_field(&account.name) {
-            return Err(error::bad_value("an account has a name"));
+            return Err(ProviderError::bad_value("an account has a name"));
         }
         if account.reset || account.unlock {
-            return Err(error::unsupported(
+            return Err(ProviderError::unsupported(
                 "this provider keeps no reset mark or failure count",
             ));
         }
         if account.secret.is_some() {
-            return Err(error::bad_value("a key is made here, not given"));
+            return Err(ProviderError::bad_value("a key is made here, not given"));
         }
         let unchanged = account.groups.is_none()
             && account.disabled.is_none()
@@ -407,7 +407,7 @@ impl Accounts for Keys {
             .and_then(|removed| {
                 removed
                     .then_some(())
-                    .ok_or_else(|| error::not_found("there is no such account"))
+                    .ok_or_else(|| ProviderError::not_found("there is no such account"))
             })
     }
 }

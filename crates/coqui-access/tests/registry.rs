@@ -8,7 +8,7 @@ use coqui_access::guatiao::{Provider, Value};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, AuthorizationDecision,
     AuthorizationRequest, Authorizer, Description, Directory, Lookup, Person, PutOutcome, Verdict,
-    Waiting, error, takes,
+    Waiting, takes,
 };
 
 #[derive(Default, Provider)]
@@ -82,7 +82,7 @@ impl Accounts for Mock {
     }
 
     fn remove(&self, _name: String) -> Result<(), ProviderError> {
-        Err(error::not_found("there is no such account"))
+        Err(ProviderError::not_found("there is no such account"))
     }
 }
 

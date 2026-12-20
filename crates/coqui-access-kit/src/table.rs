@@ -51,8 +51,8 @@ impl SourceError {
     pub fn writing(&self, table: &str) -> ProviderError {
         let message = format!("{table}: {self}");
         match self {
-            Self::ReadOnly => error::unsupported(&message),
-            Self::Invalid(_) => error::bad_value(&message),
+            Self::ReadOnly => ProviderError::unsupported(&message),
+            Self::Invalid(_) => ProviderError::bad_value(&message),
             Self::Unavailable(_) => error::internal(&message),
         }
     }

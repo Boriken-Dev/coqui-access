@@ -372,7 +372,7 @@ impl core::error::Error for RolePolicyError {}
 /// A policy refused while building the provider is a bad configuration value.
 impl From<RolePolicyError> for ProviderError {
     fn from(error: RolePolicyError) -> Self {
-        error::bad_value(&error.0)
+        ProviderError::bad_value(&error.0)
     }
 }
 
@@ -545,7 +545,7 @@ impl RoleAuthorizer {
         request: &AuthorizationRequest,
     ) -> Result<AuthorizationDecision, ProviderError> {
         if !self.ancestors.allows(request.ancestors.len()) {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "the request names more ancestors than the policy's limits allow",
             ));
         }

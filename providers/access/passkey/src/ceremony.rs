@@ -99,7 +99,7 @@ impl Passkeys {
             })
             .unwrap_or_default();
         if credentials.is_empty() {
-            Err(error::not_found(
+            Err(ProviderError::not_found(
                 "that account has no passkey to sign in with",
             ))
         } else {
@@ -232,7 +232,11 @@ impl Challenger for Passkeys {
     fn challenge(&self, request: ChallengeRequest) -> Result<Challenge, ProviderError> {
         match request.method.as_deref() {
             None | Some(methods::PASSKEY) => {}
-            Some(_) => return Err(error::unsupported("this provider challenges passkeys only")),
+            Some(_) => {
+                return Err(ProviderError::unsupported(
+                    "this provider challenges passkeys only",
+                ));
+            }
         }
         let credentials = match &request.name {
             Some(name) => self.challengeable(name)?,

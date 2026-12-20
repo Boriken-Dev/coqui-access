@@ -103,7 +103,7 @@ fn computer_name(format: i32) -> Option<String> {
 
 pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
     if config.keytab.is_some() {
-        return Err(error::unsupported(
+        return Err(ProviderError::unsupported(
             "keytab names a Unix keytab; Windows holds the service's key itself",
         ));
     }

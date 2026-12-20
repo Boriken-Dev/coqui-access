@@ -126,7 +126,7 @@ impl TryFrom<ProxyWordConfig> for ProxyWord {
 
     fn try_from(config: ProxyWordConfig) -> Result<Self, Self::Error> {
         Self::new(config).map_err(|_| {
-            coqui_access::error::bad_value(
+            ProviderError::bad_value(
                 "trusted entries must be IP addresses or CIDR networks, and account picks must name a directory attribute",
             )
         })

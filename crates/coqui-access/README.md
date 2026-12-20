@@ -65,7 +65,7 @@ impl Authenticator for Always {
 | `SignInContext`, `SignInDecision`, `Factor`, `Offer` | Sign-in policy models. |
 | `methods`, `purposes`, `clients` | The words a policy and its consumers share. |
 | `Description`, `takes` | What a provider says it is and takes. |
-| `error` | `bad_value`, `not_found`, `unsupported`, `internal` as `ProviderError`s. |
+| `error` | `internal`, `busy` and `ambiguous` as `ProviderError`s; `ProviderError::unsupported`, `::not_found` and `::bad_value` are guatiao's. |
 
 `kinds.json` beside the manifest describes the kinds as data for bindings.
 

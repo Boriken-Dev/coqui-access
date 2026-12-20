@@ -121,7 +121,7 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
         .as_deref()
         .map(CString::new)
         .transpose()
-        .map_err(|_| error::bad_value("keytab holds a NUL byte"))?;
+        .map_err(|_| ProviderError::bad_value("keytab holds a NUL byte"))?;
     let key = CString::new("keytab").expect("a literal without NUL");
     let mut element = gss::gss_key_value_element_desc {
         key: key.as_ptr(),
@@ -200,12 +200,13 @@ fn derive(configured: Option<&str>, needed: bool) -> Result<Vec<String>, Provide
             .unwrap_or(name)
     });
     let bytes = std::fs::read(path).map_err(|failure| {
-        error::bad_value(&format!(
+        ProviderError::bad_value(&format!(
             "service_names is empty and the keytab could not be read: {failure}"
         ))
     })?;
-    keytab::http_principals(&bytes)
-        .map_err(|why| error::bad_value(&format!("service_names is empty and the keytab {why}")))
+    keytab::http_principals(&bytes).map_err(|why| {
+        ProviderError::bad_value(&format!("service_names is empty and the keytab {why}"))
+    })
 }
 
 impl Acceptor for Unix {

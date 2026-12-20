@@ -200,8 +200,8 @@ impl From<u32> for Limit; impl From<Option<u32>> for Limit;
 
 ## Errors (`coqui_access::error`)
 
-`bad_value`, `not_found`, `unsupported`, `internal`: each `fn(&str) -> ProviderError` with the
-matching Guatiao status. Messages never hold credentials. `busy() -> ProviderError` is what a provider answers when it will not take another pending ceremony from a source (`bad_value` with the message `BUSY`; `is_busy(&ProviderError) -> bool`). `ambiguous() -> ProviderError` is what a
+`internal`: `fn(&str) -> ProviderError` with the Guatiao status; the other statuses are guatiao's own `ProviderError::unsupported`, `::not_found` and `::bad_value`.
+Messages never hold credentials. `busy() -> ProviderError` is what a provider answers when it will not take another pending ceremony from a source (`bad_value` with the message `BUSY`; `is_busy(&ProviderError) -> bool`). `ambiguous() -> ProviderError` is what a
 directory answers when one lookup finds more than one account (`bad_value` with the message
 `AMBIGUOUS`); `is_ambiguous(&ProviderError) -> bool` tells it from any other refusal, and a matcher
 refuses the sign-in on it.

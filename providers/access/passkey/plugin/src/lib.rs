@@ -34,7 +34,7 @@ use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{FromWalk, Provider, Walk};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Challenge, ChallengeRequest,
-    Challenger, Description, Directory, Limit, Lookup, Person, PutOutcome, Verdict, Waiting, error,
+    Challenger, Description, Directory, Limit, Lookup, Person, PutOutcome, Verdict, Waiting,
 };
 use coqui_access_kit::file::Source;
 use coqui_access_kit::{Keyed, MemoryTable, RecordLimits, Table};
@@ -199,7 +199,7 @@ fn file_limits(config: &PasskeyConfig) -> Result<FileLimits, ProviderError> {
                 ceremonies: size,
             })
         } else {
-            Err(error::bad_value(
+            Err(ProviderError::bad_value(
                 "an unbounded record_limits field_bytes or display_name_bytes, or an unbounded max_credentials, needs a max_bytes on every file source",
             ))
         };
@@ -296,8 +296,9 @@ impl TryFrom<PasskeyConfig> for PasskeyProvider {
             builder = builder.origin(origin);
         }
         for path in &config.attestation_ca_files {
-            let pem = std::fs::read(path)
-                .map_err(|_| error::bad_value("an attestation authority file cannot be read"))?;
+            let pem = std::fs::read(path).map_err(|_| {
+                ProviderError::bad_value("an attestation authority file cannot be read")
+            })?;
             builder = builder.attestation_ca_pem(pem);
         }
         builder

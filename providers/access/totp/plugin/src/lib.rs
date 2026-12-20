@@ -132,7 +132,7 @@ fn file_limit(config: &TotpConfig) -> Result<u32, ProviderError> {
         return if named(&config.source) && (config.pending.is_none() || named(&config.pending)) {
             Ok(least as u32)
         } else {
-            Err(coqui_access::error::bad_value(
+            Err(ProviderError::bad_value(
                 "an unbounded record_limits field_bytes or display_name_bytes needs a max_bytes on the source files",
             ))
         };

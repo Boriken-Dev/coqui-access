@@ -15,8 +15,7 @@ mod ticket;
 use coqui_access::guatiao::Provider;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::{
-    Attempt, Authenticator, Description, Negotiation, NegotiationStep, Negotiator, Verdict, error,
-    takes,
+    Attempt, Authenticator, Description, Negotiation, NegotiationStep, Negotiator, Verdict, takes,
 };
 use guatiao_builder::Described;
 
@@ -62,12 +61,12 @@ impl Negotiate {
     /// be acquired (an unreadable keytab, a service that holds no key).
     pub fn new(config: NegotiateConfig) -> Result<Self, ProviderError> {
         if !SUPPORTED {
-            return Err(error::unsupported(
+            return Err(ProviderError::unsupported(
                 "this platform cannot accept Kerberos tokens",
             ));
         }
         if !os::HAS_WINDOWS_NAMES && matches!(config.lookup, LookupBy::Downlevel | LookupBy::Sid) {
-            return Err(error::unsupported(
+            return Err(ProviderError::unsupported(
                 "lookup downlevel and sid name Windows accounts",
             ));
         }
@@ -78,7 +77,7 @@ impl Negotiate {
             config.service_names.clone()
         };
         if names.is_empty() {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "service_names is empty and no service name could be derived",
             ));
         }

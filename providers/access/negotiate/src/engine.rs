@@ -343,7 +343,7 @@ impl Engine {
         }
         if config.channel_binding == ChannelBinding::Required && !established.bound {
             if !established.binding_reported {
-                return Err(error::unsupported(
+                return Err(ProviderError::unsupported(
                     "this platform does not report whether the client's channel binding matched",
                 ));
             }

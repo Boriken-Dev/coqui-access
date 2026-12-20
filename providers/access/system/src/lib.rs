@@ -16,7 +16,7 @@ use core::fmt;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{Provider, ToValue};
 use coqui_access::{
-    Attempt, Authenticator, Description, Directory, Lookup, Person, Verdict, error, takes,
+    Attempt, Authenticator, Description, Directory, Lookup, Person, Verdict, takes,
 };
 use coqui_builder::Describe;
 use guatiao_builder::Described;
@@ -103,22 +103,22 @@ impl SystemAccountsConfig {
         // Windows accounts carry no uid: a threshold there would silently admit everyone.
         #[cfg(not(unix))]
         if self.min_uid != DEFAULT_MIN_UID {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "min_uid has no meaning here: Windows accounts carry no uid",
             ));
         }
         if !plain(&self.pam_service) || self.pam_service.contains('/') {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "pam_service must be a service name: not empty, no '/' and no control characters",
             ));
         }
         if !plain(&self.domain) {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "domain must not be empty or hold control characters",
             ));
         }
         if !self.groups.iter().all(|group| plain(group)) {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "a group must not be empty or hold control characters",
             ));
         }
@@ -166,7 +166,7 @@ impl SystemAccountsBuilder {
     /// value for an empty or malformed service, domain or group.
     pub fn build(self) -> Result<SystemAccounts, ProviderError> {
         if !SUPPORTED {
-            return Err(error::unsupported(
+            return Err(ProviderError::unsupported(
                 "this platform's accounts are not supported",
             ));
         }

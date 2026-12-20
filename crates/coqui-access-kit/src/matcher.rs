@@ -131,7 +131,7 @@ impl core::error::Error for MatcherError {}
 
 impl From<MatcherError> for ProviderError {
     fn from(failure: MatcherError) -> Self {
-        error::bad_value(&failure.0)
+        ProviderError::bad_value(&failure.0)
     }
 }
 
@@ -410,7 +410,7 @@ impl Compiled {
         let mut rendered = vec![String::new()];
         for choices in &options {
             if rendered.len().saturating_mul(choices.len()) > MAX_CANDIDATES {
-                return Err(error::bad_value(
+                return Err(ProviderError::bad_value(
                     "the claims render more lookups than a rule may ask for",
                 ));
             }

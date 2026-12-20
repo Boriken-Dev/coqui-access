@@ -638,7 +638,7 @@ impl TotpAccounts {
         if found {
             Ok(PutOutcome::default())
         } else {
-            Err(error::not_found("there is no such account"))
+            Err(ProviderError::not_found("there is no such account"))
         }
     }
 
@@ -655,7 +655,7 @@ impl TotpAccounts {
                 })
                 .map_err(|reason| reason.reading("one-time code table"))?;
             if enrolled {
-                return Err(error::bad_value(
+                return Err(ProviderError::bad_value(
                     "replacing the one-time code secret needs the caller to prove the current one first",
                 ));
             }
@@ -678,7 +678,7 @@ impl TotpAccounts {
             .as_deref()
             .is_some_and(|label| !self.limits.allows_display_name(label))
         {
-            return Err(error::bad_value("that label is not valid"));
+            return Err(ProviderError::bad_value("that label is not valid"));
         }
         let entry = PendingTotp {
             name: account.name.clone(),
@@ -705,11 +705,11 @@ impl TotpAccounts {
             .pending
             .read(|entries| entries.iter().find(|entry| entry.name == name).cloned())
             .map_err(|reason| reason.reading("one-time code table"))?
-            .ok_or_else(|| error::not_found("no enrolment is waiting for that account"))?;
+            .ok_or_else(|| ProviderError::not_found("no enrolment is waiting for that account"))?;
         let now = self.now();
         if now.saturating_sub(entry.created_unix) > i64::from(self.enrol_seconds) {
             let _ = self.pending.remove(name);
-            return Err(error::bad_value("the enrolment has expired"));
+            return Err(ProviderError::bad_value("the enrolment has expired"));
         }
         let (Some(check), Some(key)) = (
             self.check_of(&entry.algorithm, entry.digits, entry.period),
@@ -718,7 +718,7 @@ impl TotpAccounts {
             return Err(error::internal("an enrolment's secret cannot be read"));
         };
         let Some(step) = verify(check, &key, code, now, None) else {
-            return Err(error::bad_value("that code is not right"));
+            return Err(ProviderError::bad_value("that code is not right"));
         };
         let record = TotpRecord {
             name: entry.name.clone(),
@@ -897,16 +897,16 @@ impl Accounts for TotpAccounts {
     /// `groups` and `expires_unix` are refused.
     fn put(&self, account: AccountPut) -> Result<PutOutcome, ProviderError> {
         if !self.limits.allows_field(&account.name) {
-            return Err(error::bad_value("an account has a name"));
+            return Err(ProviderError::bad_value("an account has a name"));
         }
         if account.groups.is_some() || account.expires_unix.is_some() {
-            return Err(error::bad_value(
+            return Err(ProviderError::bad_value(
                 "one-time code accounts have no groups and do not expire",
             ));
         }
         if account.reset || account.unlock {
             if account.secret.is_some() {
-                return Err(error::bad_value(
+                return Err(ProviderError::bad_value(
                     "a reset or an unlock does not come with a secret",
                 ));
             }
@@ -920,7 +920,7 @@ impl Accounts for TotpAccounts {
                     .read(|records| records.iter().any(|record| record.name == account.name))
                     .map_err(|reason| reason.reading("one-time code table"))?;
                 if !known {
-                    return Err(error::not_found("there is no such account"));
+                    return Err(ProviderError::not_found("there is no such account"));
                 }
                 self.records
                     .put_with(|records| {
@@ -954,7 +954,7 @@ impl Accounts for TotpAccounts {
         if enrolled || waiting {
             Ok(())
         } else {
-            Err(error::not_found("there is no such account"))
+            Err(ProviderError::not_found("there is no such account"))
         }
     }
 

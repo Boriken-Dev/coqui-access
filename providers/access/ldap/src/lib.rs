@@ -860,8 +860,7 @@ impl TryFrom<LdapAccountsConfig> for LdapAccounts {
     type Error = ProviderError;
 
     fn try_from(config: LdapAccountsConfig) -> Result<Self, Self::Error> {
-        Self::new(config)
-            .map_err(|_| coqui_access::error::bad_value("LDAP configuration is invalid"))
+        Self::new(config).map_err(|_| ProviderError::bad_value("LDAP configuration is invalid"))
     }
 }
 impl TryFrom<Described<LdapAccountsConfig>> for LdapAccounts {
@@ -933,7 +932,7 @@ impl Ldap {
         given: &str,
     ) -> Result<Option<Person>, ProviderError> {
         if !search::one_group(given) {
-            return Err(coqui_access::error::bad_value(
+            return Err(ProviderError::bad_value(
                 "a filter lookup is one parenthesised filter",
             ));
         }
@@ -973,12 +972,12 @@ impl Directory for Ldap {
     fn lookup(&self, lookup: Lookup) -> Result<Option<Person>, ProviderError> {
         if lookup.by == "filter" {
             if !self.config.allow_filter_lookups {
-                return Err(coqui_access::error::unsupported(
+                return Err(ProviderError::unsupported(
                     "this directory does not take filter lookups",
                 ));
             }
             if !search::one_group(&lookup.value) {
-                return Err(coqui_access::error::bad_value(
+                return Err(ProviderError::bad_value(
                     "a filter lookup is one parenthesised filter",
                 ));
             }
