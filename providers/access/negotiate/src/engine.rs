@@ -297,7 +297,8 @@ impl Engine {
             Err(Refused::NotMine) => done(Verdict::Unknown),
             Err(Refused::Failed(failure)) => Err(failure),
             Ok(Progress::More(reply)) => {
-                let key = secret::identifier().map_err(|message| error::internal(&message))?;
+                let key =
+                    secret::identifier().map_err(|message| ProviderError::internal(&message))?;
                 let mut state = self.lock();
                 if !config.pending_contexts.allows(state.pending.len() + 1) {
                     return Err(error::busy());

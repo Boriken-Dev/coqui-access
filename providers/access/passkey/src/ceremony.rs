@@ -200,7 +200,9 @@ impl Passkeys {
                     },
                 ))
             })
-            .map_err(|_| error::internal("passkey table: the sign-in could not be written down"))
+            .map_err(|_| {
+                ProviderError::internal("passkey table: the sign-in could not be written down")
+            })
     }
 
     /// The account with the passkey `id` disabled, when the setting says to.
@@ -220,7 +222,9 @@ impl Passkeys {
             .update_one(name, |current| {
                 Ok((current.and_then(|held| self.regress(held.clone(), id)), ()))
             })
-            .map_err(|_| error::internal("passkey table: the passkey could not be disabled"))
+            .map_err(|_| {
+                ProviderError::internal("passkey table: the passkey could not be disabled")
+            })
     }
 }
 
@@ -245,20 +249,20 @@ impl Challenger for Passkeys {
         let builder = self
             .core
             .new_challenge_authenticate_builder(credentials, Some(self.user_verification.policy()))
-            .map_err(|_| error::internal("the sign-in options could not be made"))?;
+            .map_err(|_| ProviderError::internal("the sign-in options could not be made"))?;
         let (options, state): (RequestChallengeResponse, AuthenticationState) = self
             .core
             .generate_challenge_authenticate(builder)
-            .map_err(|_| error::internal("the sign-in options could not be made"))?;
+            .map_err(|_| ProviderError::internal("the sign-in options could not be made"))?;
         let value = serde_json::to_value(&options)
-            .map_err(|_| error::internal("the sign-in options could not be written"))?;
+            .map_err(|_| ProviderError::internal("the sign-in options could not be written"))?;
         let key = value["publicKey"]["challenge"]
             .as_str()
-            .ok_or_else(|| error::internal("the sign-in options hold no challenge"))?
+            .ok_or_else(|| ProviderError::internal("the sign-in options hold no challenge"))?
             .to_owned();
         let options = value.to_string();
         let state = serde_json::to_string(&state)
-            .map_err(|_| error::internal("the sign-in state could not be written"))?;
+            .map_err(|_| ProviderError::internal("the sign-in state could not be written"))?;
         let now = self.now();
         let ceremony = Ceremony {
             challenge: key.clone(),
@@ -356,7 +360,7 @@ impl Authenticator for Passkeys {
             return Ok(Verdict::Invalid);
         }
         let state: AuthenticationState = serde_json::from_str(&ceremony.state)
-            .map_err(|_| error::internal("a waiting sign-in cannot be read"))?;
+            .map_err(|_| ProviderError::internal("a waiting sign-in cannot be read"))?;
         let Some(account) = self.account_of(&ceremony, &response)? else {
             return Ok(Verdict::Invalid);
         };
@@ -371,7 +375,7 @@ impl Authenticator for Passkeys {
             return Ok(Verdict::Invalid);
         };
         let credential: Credential = serde_json::from_str(&stored.key)
-            .map_err(|_| error::internal("a passkey cannot be read"))?;
+            .map_err(|_| ProviderError::internal("a passkey cannot be read"))?;
         if !self.accepts(&credential) {
             return Ok(Verdict::Invalid);
         }

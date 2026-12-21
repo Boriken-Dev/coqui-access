@@ -71,9 +71,7 @@ impl Context for ScriptedContext {
             Leg::Done(reply, established) => Ok(Progress::Done(reply, established)),
             Leg::Reject => Err(Refused::Rejected),
             Leg::NotMine => Err(Refused::NotMine),
-            Leg::Fail => Err(Refused::Failed(coqui_access::error::internal(
-                "could not tell",
-            ))),
+            Leg::Fail => Err(Refused::Failed(ProviderError::internal("could not tell"))),
         }
     }
 }

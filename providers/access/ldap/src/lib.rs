@@ -511,7 +511,7 @@ impl Ldap {
         let mut connection = self.connect()?;
         if let Some(result) = self.bind_service(&mut connection)? {
             result.success().map_err(|_| {
-                coqui_access::error::internal(&format!(
+                ProviderError::internal(&format!(
                     "directory {}: refused the configured search account",
                     self.target.name
                 ))
@@ -915,7 +915,7 @@ impl Authenticator for Ldap {
                 ..Lookup::default()
             })),
             INVALID_CREDENTIALS => Ok(Verdict::Invalid),
-            _ => Err(coqui_access::error::internal(&format!(
+            _ => Err(ProviderError::internal(&format!(
                 "directory {}: could not verify the account (result {})",
                 self.target.name, result.rc
             ))),

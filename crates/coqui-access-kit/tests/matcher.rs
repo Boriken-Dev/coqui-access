@@ -297,7 +297,7 @@ fn the_first_rule_that_finds_exactly_one_wins_and_ambiguity_ends_the_walk() {
 
     // Could not find out: an error, never a fall-through to the next rule.
     let directory = Stand::default()
-        .fails("name", "u", error::internal("unreachable"))
+        .fails("name", "u", ProviderError::internal("unreachable"))
         .knows("name", "c", "cn");
     assert!(matcher(&rules).resolve(&lookup, &directory).is_err());
     assert_eq!(directory.asked().len(), 1);
@@ -577,7 +577,7 @@ fn a_pin_rule_names_a_candidate_first_and_only_then_asks_that_one_accounts_pins(
     assert_eq!(found(result.result), "alice");
 
     // A source that could not be read at all is an error, never a pass.
-    let broken = std::sync::Arc::new(Source::new(|_| Err(error::internal("unreadable"))));
+    let broken = std::sync::Arc::new(Source::new(|_| Err(ProviderError::internal("unreadable"))));
     assert!(pinned(rules, broken).resolve(&lookup, &directory).is_err());
 }
 

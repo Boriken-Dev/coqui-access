@@ -335,7 +335,7 @@ impl AclStore for TableStore {
         let snapshot = self
             .0
             .load()
-            .map_err(|reason| coqui_access::error::internal(&reason.to_string()))?;
+            .map_err(|reason| ProviderError::internal(&reason.to_string()))?;
         Ok(snapshot
             .records
             .into_iter()

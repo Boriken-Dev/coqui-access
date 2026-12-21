@@ -24,7 +24,7 @@ use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Description, Lookup, PutOutcome,
-    Verdict, Waiting, error, methods, takes,
+    Verdict, Waiting, methods, takes,
 };
 use coqui_access_kit::{
     Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
@@ -662,7 +662,7 @@ impl TotpAccounts {
         }
         let mut key = [0u8; 20];
         getrandom::fill(&mut key)
-            .map_err(|_| error::internal("system random source is unavailable"))?;
+            .map_err(|_| ProviderError::internal("system random source is unavailable"))?;
         let mut codes = Vec::new();
         let mut shown = Vec::new();
         for _ in 0..self.recovery_codes {
@@ -715,7 +715,9 @@ impl TotpAccounts {
             self.check_of(&entry.algorithm, entry.digits, entry.period),
             unbase32(&entry.secret),
         ) else {
-            return Err(error::internal("an enrolment's secret cannot be read"));
+            return Err(ProviderError::internal(
+                "an enrolment's secret cannot be read",
+            ));
         };
         let Some(step) = verify(check, &key, code, now, None) else {
             return Err(ProviderError::bad_value("that code is not right"));
@@ -795,7 +797,7 @@ fn verdict(taken: bool, name: &str) -> Verdict {
 fn recovery_code() -> Result<String, ProviderError> {
     let mut random = [0u8; RECOVERY_LENGTH];
     getrandom::fill(&mut random)
-        .map_err(|_| error::internal("system random source is unavailable"))?;
+        .map_err(|_| ProviderError::internal("system random source is unavailable"))?;
     let mut code = String::with_capacity(RECOVERY_LENGTH + 1);
     for (index, byte) in random.iter().enumerate() {
         if index == RECOVERY_LENGTH / 2 {

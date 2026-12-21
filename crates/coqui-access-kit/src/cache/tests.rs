@@ -2,8 +2,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 
-use coqui_access::error;
-
 use super::*;
 
 /// A directory and authorizer that counts its calls and answers as it is told.
@@ -21,7 +19,7 @@ impl Counting {
     fn answer(&self) -> Result<(), ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if *self.fail.lock().unwrap() {
-            return Err(error::internal("the directory is down"));
+            return Err(ProviderError::internal("the directory is down"));
         }
         Ok(())
     }

@@ -9,7 +9,6 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use coqui_access::error;
 use coqui_access::guatiao::library::ProviderError;
 use libgssapi_sys as gss;
 
@@ -154,7 +153,7 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
         )
     };
     if major != 0 {
-        return Err(error::internal(&format!(
+        return Err(ProviderError::internal(&format!(
             "no acceptor credentials from the keytab (GSSAPI major {major:#x}, minor {minor})"
         )));
     }
@@ -172,7 +171,7 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
             gss::gss_set_neg_mechs(&mut minor, held.0, ptr::from_ref(&negotiable).cast_mut())
         };
         if major != 0 {
-            return Err(error::internal(&format!(
+            return Err(ProviderError::internal(&format!(
                 "the credentials could not be limited to Kerberos (GSSAPI major {major:#x}, minor {minor})"
             )));
         }
@@ -375,7 +374,7 @@ impl Context for UnixContext {
                 }
                 Ok(Progress::More(reply))
             }
-            gss::_GSS_S_UNAVAILABLE => Err(Refused::Failed(error::internal(&format!(
+            gss::_GSS_S_UNAVAILABLE => Err(Refused::Failed(ProviderError::internal(&format!(
                 "GSSAPI could not take the token (major {major:#x}, minor {minor})"
             )))),
             _ => Err(Refused::Rejected),

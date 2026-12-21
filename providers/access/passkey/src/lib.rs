@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::{
-    AccountInfo, AccountPut, Accounts, Directory, Limit, Person, PutOutcome, Waiting, error,
+    AccountInfo, AccountPut, Accounts, Directory, Limit, Person, PutOutcome, Waiting,
 };
 use coqui_access_kit::{
     MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
@@ -651,7 +651,7 @@ impl Passkeys {
     ) -> Result<(String, String), ProviderError> {
         let handle = HEXLOWER
             .decode(id.as_bytes())
-            .map_err(|_| error::internal("an account id is not hex"))?;
+            .map_err(|_| ProviderError::internal("an account id is not hex"))?;
         let algorithms = self
             .algorithms
             .iter()
@@ -670,11 +670,12 @@ impl Passkeys {
         let (options, state): (CreationChallengeResponse, RegistrationState) = self
             .core
             .generate_challenge_register(builder)
-            .map_err(|_| error::internal("the registration options could not be made"))?;
-        let options = serde_json::to_string(&options)
-            .map_err(|_| error::internal("the registration options could not be written"))?;
+            .map_err(|_| ProviderError::internal("the registration options could not be made"))?;
+        let options = serde_json::to_string(&options).map_err(|_| {
+            ProviderError::internal("the registration options could not be written")
+        })?;
         let state = serde_json::to_string(&state)
-            .map_err(|_| error::internal("the registration state could not be written"))?;
+            .map_err(|_| ProviderError::internal("the registration state could not be written"))?;
         Ok((options, state))
     }
 
@@ -700,7 +701,7 @@ impl Passkeys {
                     .collect(),
             ),
             None => (
-                secret::identifier().map_err(|_| error::internal("no random source"))?,
+                secret::identifier().map_err(|_| ProviderError::internal("no random source"))?,
                 Vec::new(),
             ),
         };
@@ -757,7 +758,7 @@ impl Passkeys {
             return Err(ProviderError::bad_value("the registration has expired"));
         }
         let state: RegistrationState = serde_json::from_str(&entry.state)
-            .map_err(|_| error::internal("a waiting registration cannot be read"))?;
+            .map_err(|_| ProviderError::internal("a waiting registration cannot be read"))?;
         let answer: RegisterPublicKeyCredential = serde_json::from_str(text)
             .map_err(|_| ProviderError::bad_value("that is not a passkey registration"))?;
         let credential = self
@@ -768,7 +769,7 @@ impl Passkeys {
             })?;
         let credential_id = BASE64URL_NOPAD.encode(credential.cred_id.as_slice());
         let key = serde_json::to_string(&credential)
-            .map_err(|_| error::internal("a passkey could not be written"))?;
+            .map_err(|_| ProviderError::internal("a passkey could not be written"))?;
         if account
             .display_name
             .as_deref()

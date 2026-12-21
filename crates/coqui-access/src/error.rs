@@ -6,12 +6,6 @@
 use guatiao::Status;
 use guatiao::library::ProviderError;
 
-/// Anything else that went wrong inside the provider: storage or a directory was
-/// unreachable. A host treats it as "could not find out", never as "denied".
-pub fn internal(message: &str) -> ProviderError {
-    ProviderError::new(Status::GUATIAO_ERR_INTERNAL, message)
-}
-
 /// What a directory answers when one lookup finds more than one account (a filter that
 /// matches two): a matcher refuses the sign-in rather than choose. A `bad_value` carrying
 /// [`AMBIGUOUS`], so no kind has to change for it.

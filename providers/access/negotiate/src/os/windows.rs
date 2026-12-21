@@ -4,7 +4,6 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::Arc;
 
-use coqui_access::error;
 use coqui_access::guatiao::library::ProviderError;
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, LocalFree, SEC_E_INSUFFICIENT_MEMORY, SEC_E_INTERNAL_ERROR,
@@ -150,7 +149,7 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
         status = acquire(ptr::null(), &mut handle, &mut expiry);
     }
     if status != SEC_E_OK {
-        return Err(error::internal(&format!(
+        return Err(ProviderError::internal(&format!(
             "the Negotiate package gave no inbound credentials (status {status:#x})"
         )));
     }
@@ -429,7 +428,7 @@ impl Context for WindowsContext {
             SEC_E_INSUFFICIENT_MEMORY
             | SEC_E_INTERNAL_ERROR
             | SEC_E_NO_CREDENTIALS
-            | SEC_E_SECPKG_NOT_FOUND => Err(Refused::Failed(error::internal(&format!(
+            | SEC_E_SECPKG_NOT_FOUND => Err(Refused::Failed(ProviderError::internal(&format!(
                 "the Negotiate package could not take the token (status {status:#x})"
             )))),
             _ => Err(Refused::Rejected),

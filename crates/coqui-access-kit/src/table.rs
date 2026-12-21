@@ -11,7 +11,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use coqui_access::error;
 use coqui_access::guatiao::library::ProviderError;
 
 /// Why a table could not answer. Messages never contain record contents or secrets.
@@ -41,7 +40,7 @@ impl SourceError {
     /// `GUATIAO_ERR_INTERNAL`, "could not find out", whatever the reason. The message is
     /// `<table>: <reason>`.
     pub fn reading(&self, table: &str) -> ProviderError {
-        error::internal(&format!("{table}: {self}"))
+        ProviderError::internal(&format!("{table}: {self}"))
     }
 
     /// What a provider answers when `table` refused a change, or could not be opened from a
@@ -53,7 +52,7 @@ impl SourceError {
         match self {
             Self::ReadOnly => ProviderError::unsupported(&message),
             Self::Invalid(_) => ProviderError::bad_value(&message),
-            Self::Unavailable(_) => error::internal(&message),
+            Self::Unavailable(_) => ProviderError::internal(&message),
         }
     }
 }
