@@ -26,6 +26,9 @@ pub fn identifier() -> Result<String, String>;
 pub fn hash(secret: &str, domain: Option<&str>) -> String;
 pub fn same(a: &str, b: &str) -> bool;
 pub fn is_hash(value: &str) -> bool;
+pub const MAC_BYTES: usize = 32;
+pub fn mac(key: &[u8], domain: &str, parts: &[&[u8]]) -> [u8; MAC_BYTES];
+pub fn verify_mac(key: &[u8], domain: &str, parts: &[&[u8]], given: &[u8]) -> bool;
 ```
 
 - `generate` returns `prefix` plus 32 random bytes as 43 base64url characters. Errors only
@@ -36,6 +39,10 @@ pub fn is_hash(value: &str) -> bool;
   for another.
 - `same` compares in time independent of where the strings differ. `is_hash` checks the
   64-lowercase-hex shape.
+- `mac` is HMAC-SHA256 (RustCrypto `hmac`) under `key` of `domain`, a zero byte, then each part as
+  its `u64` big-endian length and its bytes, so `["ab","c"]` and `["a","bc"]` differ and a tag
+  made for one domain is not another's. Any key length. `verify_mac` recomputes and compares in
+  constant time (`verify_slice`); a tag of another length is `false`.
 
 ## Picking an account (`coqui_access_kit::pick`)
 

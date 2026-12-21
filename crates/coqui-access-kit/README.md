@@ -18,7 +18,7 @@ the caller hands it.
   `Reloading` caches the latest snapshot and follows `changes_since`.
 - **Hashing** - `sha256:<hex>` or Argon2id, self-describing, constant-time verification.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
-  constant-time comparison.
+  constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).
 - **Caches** (feature `cache`) - `Cached` in front of a directory or an authorizer keeps a
   found person or a grant 5 s and "not found" or a denial 1 s by default, to absorb bursts;
   credentials and errors are never kept.
@@ -89,7 +89,7 @@ combination, `Argon2Params::new` and making a hash do.
 | `pick` | `Pick`, `Picked`, `pick`: which account a credential's fields name. |
 | `matcher` | `Matcher`, `MatchRule`: claims to a directory account by templates and LDAP filters (values escaped), the first rule that finds exactly one account winning. |
 | `pins` | `PinSource`, `AuthorizedFile` (a per-user file read as sshd reads `authorized_keys`, through a reader the consumer may supply), `TablePins`: where an account's pinned certificates live. |
-| `secret` | `generate`, `identifier`, `hash`, `hash_bytes`, `same`, `is_hash`. |
+| `secret` | `generate`, `identifier`, `hash`, `hash_bytes`, `same`, `is_hash`, `mac`, `verify_mac`. |
 | `cache` | Feature `cache`. `Cached`, `CacheOptions`, `CacheSetting`, `DEFAULT_TTL`, `DEFAULT_NEGATIVE_TTL`, `DEFAULT_MAX_ENTRIES`. |
 | `file` | Feature `file`. `FileTable`, `Codec`, `CodecError`, `Source`, `FileSource`, `DEFAULT_MAX_BYTES`, `write_private`, `read_bounded`, `stamp`, `Stamp`. |
 

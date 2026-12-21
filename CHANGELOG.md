@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::secret::mac` and `verify_mac` keyed tags.** HMAC-SHA256 (RustCrypto `hmac`) under a key of any length over a
+  domain, a zero byte and each part framed by its `u64` big-endian length; `verify_mac` compares in constant time and refuses a tag of
+  another length. `MAC_BYTES` is 32.
+
 - **`coqui-access-negotiate` accepts Kerberos and SPNEGO tokens, the HTTP `Negotiate` scheme's credential, and `coqui_negotiator` is a
   new kind.** `Negotiator::negotiate(Negotiation) -> NegotiationStep` takes one leg of an exchange and answers `Continue` (the token
   for the client and the pending `context`) or `Done` (a verdict, the last token and the context's expiry). It is a kind of its own and
