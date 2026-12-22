@@ -213,16 +213,20 @@ fn a_pin_is_removed_alone() {
         bare(accounts.authenticate(presented(&ders[1])).unwrap()),
         valid(&id)
     );
-    // The last pin stays: an account that nothing could sign in to is removed instead.
+    // Removing the last pin on an enabled peer takes the record with it.
+    accounts
+        .put(put("alice", &format!("remove:{}", key_pin_text(&ders[1]))))
+        .unwrap();
+    assert!(accounts.accounts().unwrap().is_empty());
+    assert_eq!(
+        bare(accounts.authenticate(presented(&ders[1])).unwrap()),
+        Verdict::Unknown
+    );
+    // A pin the account does not hold is refused, and nothing changes.
+    accounts.put(put("alice", &key_pin_text(&ders[0]))).unwrap();
     assert!(
         accounts
             .put(put("alice", &format!("remove:{}", key_pin_text(&ders[1]))))
-            .is_err()
-    );
-    // A pin the account does not hold is refused, and nothing changes.
-    assert!(
-        accounts
-            .put(put("alice", &format!("remove:{}", key_pin_text(&ders[0]))))
             .is_err()
     );
     assert_eq!(accounts.accounts().unwrap().len(), 1);
