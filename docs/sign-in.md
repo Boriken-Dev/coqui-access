@@ -95,6 +95,113 @@ sees the context, not the attempts.
 The answer to the page is `{"methods": [...]}`, and `{"step": "next", "methods": [...]}` while a
 sign-in is pending.
 
+## After a sign-in: sessions
+
+Once `decide` returns `complete: true`, the consumer records the standing session with
+`coqui_access_kit::session::Sessions` and, for browsers, sets a session cookie with
+`coqui_access_kit::cookie::SessionCookie`.
+
+> **A session that stands is not yet a sign-in that stands.** `Sessions::check` and
+> `Sessions::standing` answer only that the session was issued, has not ended and has not run
+> out. Every request still looks the person up again and asks the sign-in policy again through
+> `StandingSession::resume`.
+
+> **Never call `Sessions::standing(id)` with an identifier a request merely claims.** `standing`
+> skips checking the token's secret and is only for a host that already proved who asks—for
+> example, a verified bearer of the host's own naming the session id, or an open stream that
+> already authenticated when it opened.
+
+> **`Sessions::check` never writes.** A host that never calls `Sessions::touch` when
+> `StandingSession::is_due()` returns `true` keeps the session alive in the current process,
+> but another process sharing the table—or the same process after a restart—ends it at
+> `idle_s`. Call `touch` off the request thread so requests never wait on a table write.
+
+> **Browser cookie requests need `own_page` on mutations and WebSockets.** A browser sends its
+> cookie even from another site's page, so check `coqui_access_kit::cookie::own_page` before
+> changing state or opening a stream from a cookie. Pass only origins the host vouches for (its
+> configured origin, or one built from `Host` after checking it against the host's own list),
+> never an unchecked `Host` header. A bearer token needs none of this.
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+
+use coqui_access::{Directory, Factor, Lookup, Person, SignInPolicy};
+use coqui_access_kit::cookie::{SessionCookie, own_page};
+use coqui_access_kit::session::{
+    Checked, Marks, SessionError, SessionLimits, Sessions, SignedIn,
+};
+
+fn after_sign_in(
+    sessions: &Arc<Sessions>,
+    cookie: &SessionCookie,
+    person: &Person,
+    steps: Vec<Factor>,
+    marks: Marks,
+) -> Result<String, SessionError> {
+    let signed_in = SignedIn::new(&person.id, steps)
+        .name(&person.name)
+        .marks(marks);
+    let (token, _session) = sessions.issue(signed_in)?;
+    let lasts = Duration::from_secs(SessionLimits::DEFAULT.lasts_s.unwrap_or(0));
+    Ok(cookie.set(&token, lasts))
+}
+
+fn handle_request(
+    sessions: &Arc<Sessions>,
+    cookie: &SessionCookie,
+    directory: &dyn Directory,
+    policy: &dyn SignInPolicy,
+    headers: &[(&str, &[u8])],
+    mutates_state: bool,
+) -> Result<Option<Person>, SessionError> {
+    if mutates_state && !own_page(headers, &["https://portal.example"]) {
+        return Ok(None);
+    }
+    let Some(token) = cookie.read(headers) else {
+        return Ok(None);
+    };
+    let Checked::Stands(standing) = sessions.check(token)? else {
+        return Ok(None);
+    };
+    let Ok(Some(person)) = directory.lookup(Lookup {
+        by: "id".to_owned(),
+        value: standing.person().to_owned(),
+        ..Lookup::default()
+    }) else {
+        return Ok(None);
+    };
+    let Ok(decision) = policy.decide(standing.resume(person.clone())) else {
+        return Err(SessionError::Unavailable(
+            "policy could not decide".to_owned(),
+        ));
+    };
+    if !decision.complete {
+        return Ok(None);
+    }
+    if standing.is_due() {
+        let sessions = Arc::clone(sessions);
+        let id = standing.id().to_owned();
+        let account = standing.person().to_owned();
+        std::thread::spawn(move || {
+            let _ = sessions.touch(&id, &account);
+        });
+    }
+    Ok(Some(person))
+}
+
+fn sign_out(
+    sessions: &Sessions,
+    cookie: &SessionCookie,
+    headers: &[(&str, &[u8])],
+) -> Result<String, SessionError> {
+    if let Some(token) = cookie.read(headers) {
+        let _ = sessions.end(token)?;
+    }
+    Ok(cookie.clear())
+}
+```
+
 ## The rules provider
 
 `coqui_signin_rules` (the crate `coqui-access-signin`, a library, and `coqui-access-signin-plugin`,
