@@ -25,6 +25,9 @@ webauthn-rs-core.workspace = true
 webauthn-attestation-ca.workspace = true
 
 [dev-dependencies]
+# A sealed table of a database, read again under another key.
+coqui-access-kit = { workspace = true, features = ["db"] }
+coqui-db = { workspace = true, features = ["records", "databases"] }
 passkey-authenticator = { workspace = true, features = ["testable"] }
 passkey-crypto.workspace = true
 public-suffix.workspace = true

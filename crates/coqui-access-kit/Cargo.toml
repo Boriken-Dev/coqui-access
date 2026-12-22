@@ -11,17 +11,21 @@ publish.workspace = true
 exclude = [".*", "*.local.*"]
 
 [dependencies]
+aes-gcm.workspace = true
 argon2.workspace = true
 coqui-access.workspace = true
 coqui-builder.workspace = true
+coqui-db = { workspace = true, optional = true, features = ["records", "databases"] }
 data-encoding.workspace = true
 getrandom.workspace = true
+hkdf.workspace = true
 hmac.workspace = true
 guatiao-serde = { workspace = true, optional = true }
 moka = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 sha2.workspace = true
 subtle.workspace = true
+zeroize.workspace = true
 
 # The flags a pin file is opened with: no link followed, no waiting on a writer.
 [target.'cfg(unix)'.dependencies]
@@ -32,14 +36,23 @@ default = []
 # Records kept in one private file, in any serde format the caller supplies: paths, change
 # stamps, owner-only writes and `FileTable`.
 file = ["dep:guatiao-serde", "dep:serde"]
+# Every kind's records in one database, through coqui-db's records, on SQLite or PostgreSQL as the
+# location says: `AccessTables`, `DbTable`.
+db = ["dep:coqui-db"]
 # Cached: lookups and decisions kept for a few seconds in front of a provider.
 cache = ["dep:moka"]
 
 [dev-dependencies]
+# A schema of the tests' own on a PostgreSQL server, when one is named.
+coqui-db = { workspace = true, features = ["records", "databases", "testing"] }
 guatiao-serde = { workspace = true, features = ["json"] }
 serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+
+[[test]]
+name = "db"
+required-features = ["db"]
 
 [package.metadata.docs.rs]
 all-features = true

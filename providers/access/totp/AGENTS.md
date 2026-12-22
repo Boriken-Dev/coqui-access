@@ -85,6 +85,10 @@ impl Accounts for TotpAccounts { /* accounts, put, remove, waiting */ }
 
 ## Enrolling (`Accounts::put`)
 
+- `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
+  it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's
+  lock (`check_intent`), so two creates of one name make one account. An account is held
+  from its confirmation (or a reset mark) on; beginning checks too, and confirming checks again.
 - No `secret` and no `disabled`: begins an enrolment for `name`, replacing one already waiting. 20
   random bytes, `recovery_codes` recovery codes; answers `PutOutcome { secret: the otpauth link,
   codes }` once. Nothing is a factor yet. The link is
@@ -115,6 +119,21 @@ impl Accounts for TotpAccounts { /* accounts, put, remove, waiting */ }
   with a `secret` is `GUATIAO_ERR_BAD_VALUE`; `disabled` given with them is applied in the same write.
 - Who may call `put` and `remove` (a person under an `enrol` decision, or an administrator) is the
   consumer's.
+
+## A record that cannot be read
+
+A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
+no longer given, say). The provider never answers "no such account" for it:
+
+- `accounts()` lists it under its key, the `Person::id`, as `name` and `id` with `unreadable: Some(true)`. A host treats it as
+  enrolled (the person has a code) and refused: it never skips the code step for it. `waiting()` lists an unreadable
+  enrolment by its name with no `seen_unix`.
+- `authenticate` (a code or a recovery code), beginning an enrolment (with or without `proved_current`), confirming one,
+  `disabled` and `unlock` for that account are `GUATIAO_ERR_INTERNAL` (could not find out), never `Unknown` or a new secret.
+- An administrator gets out of it: `reset` replaces the record with a reset mark (`AccountInfo::reset: Some(true)`), after which
+  the person enrols again; `remove` takes it.
+- `TotpRecord` and `PendingTotp` implement the kit's `Sealable` (part `secret`; a reset record has none), so a sealed `DbTable`
+  keeps the secret sealed.
 
 ## Gotchas
 

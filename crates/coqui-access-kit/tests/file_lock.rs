@@ -58,10 +58,7 @@ fn reloading(path: &std::path::Path) -> Reloading<Counter> {
 fn add_one(reloading: &Reloading<Counter>) {
     reloading
         .put_with(|records| {
-            let count = records
-                .iter()
-                .find(|record| record.name == "n")
-                .map_or(0, |record| record.count);
+            let count = records.key("n")?.map_or(0, |record| record.count);
             Ok((
                 Counter {
                     name: "n".to_owned(),
@@ -82,7 +79,9 @@ fn no_update_is_lost_between_two_tables_over_one_file() {
         scope.spawn(|| (0..40).for_each(|_| add_one(&first)));
         scope.spawn(|| (0..40).for_each(|_| add_one(&second)));
     });
-    let seen = reloading(&path).read(|records| records[0].count).unwrap();
+    let seen = reloading(&path)
+        .read(|records| Ok(records.readable()[0].count))
+        .unwrap();
     assert_eq!(seen, 80);
 }
 
@@ -93,7 +92,7 @@ fn a_step_used_by_one_table_is_refused_to_the_other() {
     let (first, second) = (reloading(&path), reloading(&path));
     let take = |reloading: &Reloading<Counter>| {
         reloading.put_with(|records| {
-            if records.iter().any(|record| record.name == "used") {
+            if records.key("used")?.is_some() {
                 return Err(SourceError::invalid("already used"));
             }
             Ok((

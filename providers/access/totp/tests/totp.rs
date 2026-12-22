@@ -1083,3 +1083,80 @@ fn a_record_that_is_not_valid_fails_its_own_sign_in_only() {
         .expect_err("an invalid record is not a sign-in");
     assert!(!error_text(&refused).contains("id-bob"));
 }
+
+#[test]
+fn create_of_a_held_name_re_keys_nothing_and_change_of_a_missing_one_makes_nothing() {
+    use coqui_access::PutIntent;
+
+    let setup = setup();
+    let meant = |name: &str, intent, secret: Option<String>| AccountPut {
+        name: name.to_owned(),
+        proved_current: true,
+        intent: Some(intent),
+        secret,
+        ..AccountPut::default()
+    };
+    // Made with the intent to create, begun and confirmed.
+    let begun = setup
+        .totp
+        .put(meant("id-alice", PutIntent::Create, None))
+        .unwrap();
+    let link = begun.secret.unwrap();
+    let secret = link
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("secret="))
+        .unwrap();
+    let key = data_encoding::BASE32_NOPAD
+        .decode(secret.as_bytes())
+        .unwrap();
+    setup
+        .totp
+        .put(meant(
+            "id-alice",
+            PutIntent::Create,
+            Some(code(&key, START)),
+        ))
+        .unwrap();
+    setup.at(START + 60);
+    // A second create neither begins a new enrolment nor confirms one begun without an intent.
+    let refused = setup
+        .totp
+        .put(meant("id-alice", PutIntent::Create, None))
+        .unwrap_err();
+    assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+    assert!(setup.totp.waiting().unwrap().is_empty());
+    let (other, _, _) = setup.rotate("id-alice");
+    let refused = setup
+        .totp
+        .put(meant(
+            "id-alice",
+            PutIntent::Create,
+            Some(code(&other, START + 60)),
+        ))
+        .unwrap_err();
+    assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+    assert_eq!(
+        setup.present("id-alice", &code(&key, START + 60)),
+        valid("id-alice")
+    );
+    // A change of an account nobody holds makes nothing, by any path.
+    for put in [
+        meant("id-bob", PutIntent::Change, None),
+        AccountPut {
+            disabled: Some(true),
+            ..meant("id-bob", PutIntent::Change, None)
+        },
+    ] {
+        let refused = setup.totp.put(put).unwrap_err();
+        assert!(error_text(&refused).contains("NOT_FOUND"), "{refused:?}");
+    }
+    assert!(
+        setup
+            .totp
+            .waiting()
+            .unwrap()
+            .iter()
+            .all(|waiting| waiting.shown != "id-bob")
+    );
+    assert_eq!(setup.totp.accounts().unwrap().len(), 1);
+}

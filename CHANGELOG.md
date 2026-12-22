@@ -9,6 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`Throttle::keyed(key)`: names kept as keyed digests.** HMAC-SHA256 through `secret::mac` under a key of at least 32 bytes
+  (`SealError::WeakKey` under it). Without it a name is kept as its plain SHA-256, and whoever steals a shared table can guess a
+  password typed as a name from it; every process sharing a table needs the same key. `Devices` compares the account a mark is
+  for by a digest of its own, so a known device still matches a keyed throttle.
+
+- **A record that cannot be read is never "no such account".** A table that reads record by record lists what it cannot read or
+  open in `Snapshot::unreadable`; replace a sealing key without the old one and every sealed record is such. The key, password,
+  mtls, totp and passkey providers now fail closed on it: `accounts()` lists it under its key with the new
+  `AccountInfo::unreadable: Some(true)` (left out when absent; `AccountInfo::unreadable_at`, `is_unreadable`), which a host treats
+  as enrolled and refused; every answer about that account (sign-in, lookup by name, a TOTP code, enrolment, confirmation, a passkey
+  challenge, an edit, removing one passkey or pin) is `GUATIAO_ERR_INTERNAL`, never `Unknown`, `Invalid`, not found or `None`; a
+  lookup by id, email, certificate or passkey handle that finds nobody while some record cannot be read is too, and so is a
+  certificate or a usernameless passkey that matches nobody read. An API key that matches nothing stays `Unknown`. `remove`, and a
+  TOTP or passkey `reset`, still work on it. `TablePins` answers "could not find out" for a person one of whose pins cannot be
+  read. `TotpRecord`, `PendingTotp`, `PasskeyAccount`, `PendingRegistration` and `Ceremony` implement `Sealable`. In the kit:
+  `SourceError::Unreadable` (internal through `reading` and `writing`; `DbTable` answers it where it answered `Invalid`), and
+  `Records`, the view `Reloading::read` and `put_with` now hand over, whose `key` and `find` answer `Unreadable` where an unreadable
+  record may be the one asked for.
+
+- **`coqui_access_kit::throttle`: how often a sign-in may be tried.** `Throttle::begin(origin, subject)` is asked before any account
+  or directory and counts the try as a failure in the step that checks the limits, so tries made at once never pass together;
+  `succeeded` and `not_judged` take it back. `ThrottleLimits` (all defaults a caller changes): `per_account` 5 and `per_address` 10 a
+  15-minute window per address and method, `per_network` 50 per IPv6 /48 (an address is its /64), `per_account_all` 100 with tries
+  slowed past `slow_after` 4, `per_unknown` 100 for visitors of unknown address, `per_person` 5 a window and `per_person_day` 20 for
+  later steps (`begin_step`), `held_most` 64 tries waiting at once, `records_most` 10,000 records, never dropping one that refuses
+  somebody. `Devices` marks a device after a sign-in with an HMAC tag over the account's generation; a known device has its own
+  `per_device` budget, so a guesser locks nobody out. Counts are the process's own or on a shared `Table<Tries>`; a table that fails
+  counts in the process. Records keep addresses, digests of names and times, never a name.
+
+- **`coqui_access_kit::db` (feature `db`): every kind's records in one database.** `AccessTables::declare` adds two tables to a
+  host's coqui-db records schema, `(kind, key) -> record` with whose account it is, and `kind -> revision`; `DbTable` is the `Table`
+  of one kind. Every change is one write transaction that holds both tables first, so writers in several processes on SQLite or
+  PostgreSQL lose no change and never deadlock; `changes_since` reads the revision alone, and a put that changes nothing leaves it.
+  `apart_from(kinds)` makes one name one account across kinds; `sealed(sealer)` keeps secrets sealed; a record that cannot be read
+  or opened is listed in `Snapshot::unreadable` and never written over. `Keyed::account` says whose a record is (the key by default),
+  and `AccessTables::remove_account(&[name, id])` takes every row of every kind of that account in one transaction and answers how
+  many of each kind went. `step_account` brings tables made before the `account` column. No SQL in this repository.
+
+- **`coqui_access_kit::seal`: a record's secrets sealed for their place.** `Sealer::new(keys)` seals with the first key and opens with
+  any (a key is changed without rewriting at once); a key under 32 bytes is `SealError::WeakKey`, and no key seals and opens nothing
+  (`NoKey`). AES-256-GCM (RustCrypto `aes-gcm`) under HKDF-SHA256 with the kit's own salt, which `derived_as(domain)` separates per
+  host, a fresh 12-byte nonce, and `kind NUL key NUL part` as associated data, so a secret moved to another record, kind or field does
+  not open; a NUL in any of them is refused. The text is `aes256gcm1:` and base64url. `Sealable` names a record's secret fields; keys
+  and plain text are zeroed on drop (`zeroize`).
+
+- **A put says whether it makes an account or changes one: `AccountPut::intent`.** `PutIntent::Create` of a name the provider
+  holds is `coqui_access::error::taken()` (a `bad_value` with a fixed message, told apart by `is_taken`) and re-keys nothing;
+  `PutIntent::Change` of a name it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing; absent is either, as before. The
+  key, password, mtls, totp and passkey providers check it where they read the account under the table's lock, so two creates of
+  one name make one account. In the kit: `SourceError::{Taken, Missing}` (mapped so by `writing`; `reading` stays internal),
+  `Table::put_new` (`Taken` when the key is held; by default through `update_one`), `check_intent`, and
+  `Snapshot::unreadable`, the keys of records a table holds and cannot read: such a record fails a `get` of its own key only, is
+  left out of a whole read and is never written over.
+
 - **`coqui_access_kit::secret::mac` and `verify_mac` keyed tags.** HMAC-SHA256 (RustCrypto `hmac`) under a key of any length over a
   domain, a zero byte and each part framed by its `u64` big-endian length; `verify_mac` compares in constant time and refuses a tag of
   another length. `MAC_BYTES` is 32.
@@ -90,6 +144,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per challenge the flood left.
 
 ### Changed
+
+- **`Devices::new(key, lasts)` returns `Result<Devices, SealError>`:** a key under `seal::LEAST_KEY_BYTES` (32) is `WeakKey`. With
+  a weak key anybody forges marks, each a fresh budget outside the other limits.
+
+- **`Reloading::read` and `put_with` take a closure over `Records`, not `&[T]`, and `read`'s closure returns a `Result`.** Ask
+  by key with `records.key(k)?`, by anything else with `records.find(..)?`, or walk `records.readable()` having decided what
+  `records.unreadable()` means. The default `Table::get` answers `SourceError::Unreadable` for a key the snapshot lists so.
 
 - **Wording and pins.** The documentation and doc comments describe a setting that differs from its default as a fact (what it changes), not as a judgement; no setting, default or refusal changed (`allow_cleartext_password` is still off by default, and a password over plain `ldap://` to another machine is still refused unless it is on). Built against guatiao b45fd713, coqui-builder fe34266e, coqui-peer b3129d74, coqui-peer-tls f0a039db and coqui-net-acl 5dde160a.
 - **The one-time code builder keeps only the digits range.** `skew`, `period` and `recovery_codes` have defaults and no

@@ -16,9 +16,21 @@ the caller hands it.
 - **Tables** - `Table<T>` is the source of a provider's records. `MemoryTable` is built in
   code; a file with a codec, a SQL database or an HTTP API are tables the caller implements.
   `Reloading` caches the latest snapshot and follows `changes_since`.
+  `put_new` adds only a key nobody holds; a table that reads record by record lists the records it
+  cannot read in `Snapshot::unreadable` and never writes over them. Such a record is never "no such
+  account": `Reloading::read` hands it over with the records (`Records`), and asking by key or by
+  anything else where it may be the one answers `SourceError::Unreadable`, "could not find out".
+- **Sealed secrets** - `Sealer` seals a record's secret fields with AES-256-GCM for their place
+  (kind, key, part), under keys of at least 32 bytes that can be changed: the first seals, every one opens.
+- **Sign-in throttle** - `Throttle` says whether a sign-in may be tried before any directory is asked: by
+  address, IPv6 network, account and person, in this process or on a table every process shares; a device
+  `Devices` marked after a sign-in has its own budget, so guessing from elsewhere locks nobody out.
 - **Hashing** - `sha256:<hex>` or Argon2id, self-describing, constant-time verification.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
   constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).
+- **Records in a database** (feature `db`) - `AccessTables` keeps every kind's records in two tables a
+  host adds to its own coqui-db schema; `DbTable` is the `Table` of one kind, `apart_from` other kinds so one name
+  is one account, `sealed` for secrets, and `remove_account` takes everything of one account in one transaction.
 - **Caches** (feature `cache`) - `Cached` in front of a directory or an authorizer keeps a
   found person or a grant 5 s and "not found" or a denial 1 s by default, to absorb bursts;
   credentials and errors are never kept.
@@ -36,6 +48,7 @@ cargo add coqui-access-kit --git https://github.com/Boriken-Dev/coqui-access
 | Feature | Adds | Needed for | Default |
 | --- | --- | --- | --- |
 | `file` | `serde`, `guatiao-serde` (no format) | `FileTable`, `Codec`, `Source`, private writes, bounded reads, stamps | no |
+| `db` | `coqui-db` (`records`, `databases`: SQLite bundled, needs a C compiler, and PostgreSQL) | `AccessTables`, `DbTable`, `remove_account` | no |
 | `cache` | `moka` (`sync`) | `Cached`, `CacheOptions`, `CacheSetting`: lookups and decisions kept a few seconds | no |
 
 ## Quick start

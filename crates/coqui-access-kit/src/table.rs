@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 
 /// Why a table could not answer. Messages never contain record contents or secrets.
@@ -23,6 +24,15 @@ pub enum SourceError {
     Invalid(String),
     /// The table could not be reached or read.
     Unavailable(String),
+    /// The key is held already: [`Table::put_new`] of a key the table holds, a record of
+    /// another kind holding the name, or a record that cannot be read.
+    Taken,
+    /// There is no record to change.
+    Missing,
+    /// The record asked for, or one that may be it, is held and cannot be read or opened (its
+    /// secrets sealed under a key no longer given, say). Never "no such record": a provider
+    /// answers it as "could not find out", for reads and writes alike.
+    Unreadable,
 }
 
 impl SourceError {
@@ -45,14 +55,19 @@ impl SourceError {
 
     /// What a provider answers when `table` refused a change, or could not be opened from a
     /// configuration: [`ReadOnly`](SourceError::ReadOnly) is `GUATIAO_ERR_UNSUPPORTED`,
-    /// [`Invalid`](SourceError::Invalid) `GUATIAO_ERR_BAD_VALUE`, anything else
-    /// `GUATIAO_ERR_INTERNAL`. The message is `<table>: <reason>`.
+    /// [`Invalid`](SourceError::Invalid) `GUATIAO_ERR_BAD_VALUE`,
+    /// [`Taken`](SourceError::Taken) [`coqui_access::error::taken`],
+    /// [`Missing`](SourceError::Missing) `GUATIAO_ERR_NOT_FOUND`, anything else
+    /// ([`Unreadable`](SourceError::Unreadable) among them) `GUATIAO_ERR_INTERNAL`. The message is `<table>: <reason>`, but for `Taken`, whose
+    /// message is fixed so [`coqui_access::error::is_taken`] tells it.
     pub fn writing(&self, table: &str) -> ProviderError {
         let message = format!("{table}: {self}");
         match self {
             Self::ReadOnly => ProviderError::unsupported(&message),
             Self::Invalid(_) => ProviderError::bad_value(&message),
-            Self::Unavailable(_) => ProviderError::internal(&message),
+            Self::Taken => coqui_access::error::taken(),
+            Self::Missing => ProviderError::not_found(&message),
+            Self::Unavailable(_) | Self::Unreadable => ProviderError::internal(&message),
         }
     }
 }
@@ -61,6 +76,9 @@ impl fmt::Display for SourceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ReadOnly => formatter.write_str("the table is read only"),
+            Self::Taken => formatter.write_str("the key is held already"),
+            Self::Missing => formatter.write_str("there is no such record"),
+            Self::Unreadable => formatter.write_str("a record cannot be read"),
             Self::Invalid(reason) | Self::Unavailable(reason) => formatter.write_str(reason),
         }
     }
@@ -90,6 +108,13 @@ pub trait Keyed {
     /// What identifies this record in its table: a put with the same key replaces it.
     /// Borrowed when the record holds it as text, owned when it is written from a value.
     fn key(&self) -> Cow<'_, str>;
+
+    /// Whose record it is: the account's name or id, so everything of one account can be
+    /// removed at once. The key by default; a record of an account kept under another key (a
+    /// pin, a passkey, a session) answers its account's, and a record of nobody's `None`.
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(self.key())
+    }
 }
 
 /// All the records of a table at one [`Revision`], in the table's order.
@@ -100,12 +125,92 @@ pub struct Snapshot<T> {
     pub revision: Revision,
     /// The records.
     pub records: Vec<T>,
+    /// The keys of records the table holds and could not read or open, left out of
+    /// `records`. Such a record fails a [`Table::get`] of its own key only
+    /// ([`SourceError::Unreadable`]) and is never written over. Empty for a table that reads all
+    /// or nothing.
+    pub unreadable: Vec<String>,
+}
+
+/// The records one [`Reloading::read`] or [`Reloading::put_with`] sees: those the table could
+/// read, and the keys of those it could not.
+///
+/// A record that cannot be read (sealed under a key no longer given, say) is still held: its
+/// account is enrolled, and must never look absent. So a provider asks by key with
+/// [`key`](Records::key), by anything else with [`find`](Records::find), and both answer
+/// [`SourceError::Unreadable`] where an unreadable record may be the one asked for. Only a
+/// provider that has decided what the unreadable ones mean (listing them under their keys,
+/// say) walks [`readable`](Records::readable) alone.
+#[derive(Debug)]
+pub struct Records<'a, T> {
+    readable: &'a [T],
+    unreadable: &'a [String],
+}
+
+impl<T> Clone for Records<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Records<'_, T> {}
+
+impl<'a, T: Keyed> Records<'a, T> {
+    /// The records that were read, `unreadable` the keys of those that were not.
+    pub fn new(readable: &'a [T], unreadable: &'a [String]) -> Self {
+        Self {
+            readable,
+            unreadable,
+        }
+    }
+
+    /// The records that were read. The others are in [`unreadable`](Records::unreadable): a
+    /// search here that finds nothing does not mean nobody.
+    pub fn readable(&self) -> &'a [T] {
+        self.readable
+    }
+
+    /// The keys of the records held that could not be read or opened.
+    pub fn unreadable(&self) -> &'a [String] {
+        self.unreadable
+    }
+
+    /// The record with `key`, or `None` when nobody holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::Unreadable`] when the record with `key` cannot be read.
+    pub fn key(&self, key: &str) -> Result<Option<&'a T>, SourceError> {
+        if self.unreadable.iter().any(|held| held == key) {
+            return Err(SourceError::Unreadable);
+        }
+        Ok(self.readable.iter().find(|record| record.key() == key))
+    }
+
+    /// The first record that was read for which `which` holds; `None` only when no record
+    /// could be it.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::Unreadable`] when none that was read is it and some could not be read:
+    /// one of those may be.
+    pub fn find(&self, mut which: impl FnMut(&T) -> bool) -> Result<Option<&'a T>, SourceError> {
+        match self.readable.iter().find(|record| which(record)) {
+            Some(found) => Ok(Some(found)),
+            None if self.unreadable.is_empty() => Ok(None),
+            None => Err(SourceError::Unreadable),
+        }
+    }
 }
 
 impl<T> Snapshot<T> {
-    /// A snapshot of `records` at `revision`.
+    /// A snapshot of `records` at `revision`, every record read.
     pub fn new(revision: Revision, records: Vec<T>) -> Self {
-        Self { revision, records }
+        Self {
+            revision,
+            records,
+            unreadable: Vec::new(),
+        }
     }
 }
 
@@ -149,6 +254,30 @@ pub trait Table<T>: Send + Sync {
     fn put(&self, record: T) -> Result<(), SourceError> {
         let _ = record;
         Err(SourceError::ReadOnly)
+    }
+
+    /// Adds `record`, which must be new: [`SourceError::Taken`] when its key is held, by a
+    /// record or by one the table cannot read, and then nothing is written.
+    ///
+    /// The default is [`update_one`](Table::update_one), refusing when there is a record, so
+    /// it is as atomic as the table's `update_one`.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::Taken`]; else as [`update_one`](Table::update_one).
+    fn put_new(&self, record: T) -> Result<(), SourceError>
+    where
+        T: Keyed,
+    {
+        let key = record.key().into_owned();
+        let mut record = Some(record);
+        self.update_one(&key, &mut |current| match current {
+            Some(_) => Err(SourceError::Taken),
+            None => record
+                .take()
+                .map(Some)
+                .ok_or_else(|| SourceError::invalid("the table asked twice")),
+        })
     }
 
     /// Removes the record with this key; `true` when there was one.
@@ -196,6 +325,9 @@ pub trait Table<T>: Send + Sync {
         T: Keyed,
     {
         let snapshot = self.load()?;
+        if snapshot.unreadable.iter().any(|held| held == key) {
+            return Err(SourceError::Unreadable);
+        }
         Ok(snapshot
             .records
             .into_iter()
@@ -217,6 +349,25 @@ pub trait Table<T>: Send + Sync {
         T: Keyed,
     {
         self.update(&mut |records| make(records.iter().find(|record| record.key() == key)))
+    }
+
+    /// Puts `record` in place of whatever is held under its key, readable or not: an
+    /// administrator's way out of a record that cannot be read, which [`put`](Table::put)
+    /// refuses to write over.
+    ///
+    /// The default removes and then puts, with a moment between them when nobody holds the
+    /// key. A table that keeps unreadable records does it in one write, so that an account is
+    /// never seen without one.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::ReadOnly`] by default, else when the table cannot be written.
+    fn replace(&self, record: T) -> Result<(), SourceError>
+    where
+        T: Keyed,
+    {
+        self.remove(&record.key())?;
+        self.put(record)
     }
 
     /// Removes every record `condition` holds for, and answers how many went.
@@ -410,19 +561,29 @@ impl<T: Keyed + Clone> Reloading<T> {
         })
     }
 
-    /// Runs `read` over the current records.
+    /// Runs `read` over the current records: those read, and the keys of those that could not
+    /// be ([`Records`]), as the snapshot holds them for as long as it is current.
     ///
     /// # Errors
     ///
-    /// Returns an error when the table changed and can no longer be read or is invalid.
-    pub fn read<R>(&self, read: impl FnOnce(&[T]) -> R) -> Result<R, SourceError> {
+    /// Returns an error when the table changed and can no longer be read or is invalid, or
+    /// what `read` returns.
+    pub fn read<R>(
+        &self,
+        read: impl FnOnce(Records<'_, T>) -> Result<R, SourceError>,
+    ) -> Result<R, SourceError> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         self.refresh(&mut latest)?;
-        Ok(read(&latest.records))
+        read(Records::new(&latest.records, &latest.unreadable))
     }
 
     /// Makes one record from the current ones and puts it, or puts nothing when `make`
     /// refuses or the records with it would be invalid.
+    ///
+    /// `make` is given the records the table read for this update (a file table reads them
+    /// under its lock) and the keys the latest snapshot could not read, so a name held by an
+    /// unreadable record is [`SourceError::Unreadable`] through [`Records::key`]. A table that
+    /// reads record by record refuses a write over an unreadable record by itself.
     ///
     /// # Errors
     ///
@@ -431,9 +592,11 @@ impl<T: Keyed + Clone> Reloading<T> {
     /// table).
     pub fn put_with<R>(
         &self,
-        make: impl FnOnce(&[T]) -> Result<(T, R), SourceError>,
+        make: impl FnOnce(Records<'_, T>) -> Result<(T, R), SourceError>,
     ) -> Result<R, SourceError> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        self.refresh(&mut latest)?;
+        let unreadable = latest.unreadable.clone();
         let mut make = Some(make);
         let mut made = None;
         // `make` runs against the records the table read for this update (a file table reads
@@ -443,7 +606,7 @@ impl<T: Keyed + Clone> Reloading<T> {
             let Some(make) = make.take() else {
                 return Err(SourceError::invalid("the table asked twice"));
             };
-            let (record, result) = make(records)?;
+            let (record, result) = make(Records::new(records, &unreadable))?;
             let mut candidate = records.to_vec();
             upsert(&mut candidate, record.clone());
             (self.validate)(&candidate)?;
@@ -460,8 +623,9 @@ impl<T: Keyed + Clone> Reloading<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the table or the record cannot be read, or the record is
-    /// invalid.
+    /// Returns an error when the table or the record cannot be read
+    /// ([`SourceError::Unreadable`] for a record held and unreadable, never `None`), or the
+    /// record is invalid.
     pub fn get(&self, key: &str) -> Result<Option<T>, SourceError> {
         let found = self.table.get(key)?;
         if let Some(record) = &found {
@@ -507,6 +671,19 @@ impl<T: Keyed + Clone> Reloading<T> {
         made.ok_or_else(|| SourceError::invalid("the table did not update"))
     }
 
+    /// Puts `record` in place of whatever is held under its key, readable or not
+    /// ([`Table::replace`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record is invalid or the table refuses the write.
+    pub fn replace(&self, record: T) -> Result<(), SourceError> {
+        (self.validate)(std::slice::from_ref(&record))?;
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        self.table.replace(record)?;
+        self.refresh(&mut latest)
+    }
+
     /// Removes the record with `key`; `true` when there was one.
     ///
     /// # Errors
@@ -543,6 +720,22 @@ pub fn unix_now() -> i64 {
         .ok()
         .and_then(|since| i64::try_from(since.as_secs()).ok())
         .unwrap_or_default()
+}
+
+/// Whether a put meant as `intent` may go on, the account it names being `held` or not:
+/// [`SourceError::Taken`] for [`PutIntent::Create`] of a held one, [`SourceError::Missing`] for
+/// [`PutIntent::Change`] of none. A provider calls it where it reads the account under the
+/// table's lock, so the answer holds for the write.
+///
+/// # Errors
+///
+/// As above.
+pub fn check_intent(intent: Option<PutIntent>, held: bool) -> Result<(), SourceError> {
+    match (intent, held) {
+        (Some(PutIntent::Create), true) => Err(SourceError::Taken),
+        (Some(PutIntent::Change), false) => Err(SourceError::Missing),
+        _ => Ok(()),
+    }
 }
 
 /// Checks that no key is used twice and that there are at most `max` records. A provider's
@@ -616,7 +809,12 @@ mod tests {
         assert_eq!(Fixed.put(name("b")), Err(SourceError::ReadOnly));
         assert_eq!(Fixed.remove("a"), Err(SourceError::ReadOnly));
         let reloading = Reloading::new(Arc::new(Fixed), few).unwrap();
-        assert_eq!(reloading.read(<[Name]>::len).unwrap(), 1);
+        assert_eq!(
+            reloading
+                .read(|records| Ok(records.readable().len()))
+                .unwrap(),
+            1
+        );
         assert_eq!(
             reloading.put_with(|_| Ok((name("b"), ()))),
             Err(SourceError::ReadOnly)
@@ -628,11 +826,14 @@ mod tests {
         let table = Arc::new(MemoryTable::<Name>::new());
         let one = Reloading::new(table.clone(), few).unwrap();
         let other = Reloading::new(table, few).unwrap();
-        assert_eq!(one.read(<[Name]>::len).unwrap(), 0);
+        assert_eq!(one.read(|records| Ok(records.readable().len())).unwrap(), 0);
         other.put_with(|_| Ok((name("a"), ()))).unwrap();
-        assert_eq!(one.read(<[Name]>::len).unwrap(), 1);
+        assert_eq!(one.read(|records| Ok(records.readable().len())).unwrap(), 1);
         assert!(one.remove("a").unwrap());
-        assert_eq!(other.read(<[Name]>::len).unwrap(), 0);
+        assert_eq!(
+            other.read(|records| Ok(records.readable().len())).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -668,11 +869,11 @@ mod tests {
         }
         let reloading = Reloading::new(Arc::new(Flaky(AtomicUsize::new(0))), few).unwrap();
         assert!(matches!(
-            reloading.read(|_| ()),
+            reloading.read(|_| Ok(())),
             Err(SourceError::Unavailable(_))
         ));
         assert!(matches!(
-            reloading.read(|_| ()),
+            reloading.read(|_| Ok(())),
             Err(SourceError::Invalid(_))
         ));
     }
@@ -696,6 +897,57 @@ mod tests {
         assert_eq!(invalid.writing("t").status, Status::GUATIAO_ERR_BAD_VALUE);
         assert_eq!(gone.writing("t").status, Status::GUATIAO_ERR_INTERNAL);
         assert_eq!(&*invalid.writing("t").message, "t: a record is duplicated");
+    }
+
+    #[test]
+    fn put_new_adds_a_new_key_and_never_replaces_a_held_one() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Held(&'static str, u8);
+        impl Keyed for Held {
+            fn key(&self) -> Cow<'_, str> {
+                Cow::Borrowed(self.0)
+            }
+        }
+        let table = MemoryTable::from_records([Held("a", 1)]);
+        assert_eq!(table.put_new(Held("a", 2)), Err(SourceError::Taken));
+        assert_eq!(table.get("a").unwrap(), Some(Held("a", 1)));
+        let before = table.load().unwrap().revision;
+        table.put_new(Held("b", 1)).unwrap();
+        assert_eq!(table.get("b").unwrap(), Some(Held("b", 1)));
+        assert_ne!(table.load().unwrap().revision, before);
+
+        // The default, through `update` and `put`, refuses the same way.
+        struct Plain(MemoryTable<Held>);
+        impl Table<Held> for Plain {
+            fn load(&self) -> Result<Snapshot<Held>, SourceError> {
+                self.0.load()
+            }
+            fn put(&self, record: Held) -> Result<(), SourceError> {
+                self.0.put(record)
+            }
+        }
+        let plain = Plain(MemoryTable::from_records([Held("a", 1)]));
+        assert_eq!(plain.put_new(Held("a", 2)), Err(SourceError::Taken));
+        plain.put_new(Held("c", 3)).unwrap();
+        assert_eq!(plain.load().unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn a_taken_key_and_a_missing_record_are_the_refusals_a_host_acts_on() {
+        use coqui_access::guatiao::Status;
+
+        let taken = SourceError::Taken.writing("key table");
+        assert!(coqui_access::error::is_taken(&taken));
+        let missing = SourceError::Missing.writing("key table");
+        assert_eq!(missing.status, Status::GUATIAO_ERR_NOT_FOUND);
+        assert_eq!(
+            SourceError::Taken.reading("t").status,
+            Status::GUATIAO_ERR_INTERNAL
+        );
+        assert_eq!(
+            SourceError::Missing.reading("t").status,
+            Status::GUATIAO_ERR_INTERNAL
+        );
     }
 
     #[test]
@@ -807,7 +1059,7 @@ mod tests {
         })
         .unwrap();
         table.put(name("bad")).unwrap();
-        assert!(reloading.read(|_| ()).is_err());
+        assert!(reloading.read(|_| Ok(())).is_err());
         assert_eq!(reloading.get("a").unwrap(), Some(name("a")));
         assert!(reloading.get("bad").is_err());
         let put = reloading
@@ -822,5 +1074,67 @@ mod tests {
                 .update_one("b", |_| Ok((Some(name("other")), ())))
                 .is_err()
         );
+    }
+
+    /// A table holding "a", and "lost", which it cannot read.
+    struct Lost(MemoryTable<Name>);
+
+    impl Table<Name> for Lost {
+        fn load(&self) -> Result<Snapshot<Name>, SourceError> {
+            let mut snapshot = self.0.load()?;
+            snapshot.unreadable.push("lost".to_owned());
+            Ok(snapshot)
+        }
+
+        fn put(&self, record: Name) -> Result<(), SourceError> {
+            self.0.put(record)
+        }
+    }
+
+    #[test]
+    fn an_unreadable_record_is_never_an_absence() {
+        use coqui_access::guatiao::Status;
+
+        let table = Lost(MemoryTable::from_records([name("a")]));
+        assert_eq!(table.get("lost"), Err(SourceError::Unreadable));
+        assert_eq!(table.get("a").unwrap(), Some(name("a")));
+        assert_eq!(table.get("b").unwrap(), None);
+        let reloading = Reloading::new(Arc::new(table), few).unwrap();
+        let by_key =
+            |key: &'static str| reloading.read(move |records| Ok(records.key(key)?.cloned()));
+        assert_eq!(by_key("lost"), Err(SourceError::Unreadable));
+        assert_eq!(by_key("a"), Ok(Some(name("a"))));
+        assert_eq!(by_key("b"), Ok(None), "no record could be it");
+        // By anything but the key: found among those read, else it could be the lost one.
+        assert_eq!(
+            reloading.read(|records| Ok(records.find(|record| record.0 == "a")?.cloned())),
+            Ok(Some(name("a")))
+        );
+        assert_eq!(
+            reloading.read(|records| Ok(records.find(|record| record.0 == "z")?.cloned())),
+            Err(SourceError::Unreadable)
+        );
+        assert_eq!(
+            reloading.read(|records| Ok(records.unreadable().to_vec())),
+            Ok(vec!["lost".to_owned()])
+        );
+        // A put that asks after the lost key is refused before anything is written.
+        assert_eq!(
+            reloading.put_with(|records| {
+                records.key("lost")?;
+                Ok((name("lost"), ()))
+            }),
+            Err(SourceError::Unreadable)
+        );
+        assert_eq!(
+            reloading.read(|records| Ok(records.readable().len())),
+            Ok(1)
+        );
+        for answer in [
+            SourceError::Unreadable.reading("t"),
+            SourceError::Unreadable.writing("t"),
+        ] {
+            assert_eq!(answer.status, Status::GUATIAO_ERR_INTERNAL);
+        }
     }
 }

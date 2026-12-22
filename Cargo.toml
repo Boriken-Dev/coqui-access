@@ -31,6 +31,10 @@ coqui-access-claims = { path = "crates/coqui-access-claims" }
 # Settings types: described field by field, read through guatiao-builder's `Described`.
 coqui-builder = { git = "https://github.com/Boriken-Dev/coqui-builder", rev = "8b640c314b7a08abaf7e58c66c04c818b4f32ad9", features = ["derive"] }
 
+# Records in a host's database (coqui-access-kit, feature `db`): coqui-db's records over SQLite and PostgreSQL. Pre-1.0
+# and unpublished: pinned at the commit that brings the guatiao revision below, so a build has one guatiao.
+coqui-db = { git = "https://github.com/Boriken-Dev/coqui-db", rev = "02411b6c9e1703e88754a167b837a1d1d86bd2b3", default-features = false }
+
 # guatiao main, pinned until a release carries what these crates use.
 guatiao = { git = "https://github.com/Boriken-Dev/guatiao", rev = "2e2de028905cf9d5d272761a632d1281363987d0" }
 guatiao-builder = { git = "https://github.com/Boriken-Dev/guatiao", rev = "2e2de028905cf9d5d272761a632d1281363987d0" }
@@ -46,6 +50,11 @@ sha2 = { version = "0.11.1", default-features = false }
 hmac = "0.13"
 sha1 = { version = "0.11", default-features = false }
 subtle = "2.6"
+# Sealed secrets (coqui-access-kit): AES-256-GCM and HKDF-SHA256, the RustCrypto line sha2 and hmac
+# are of, both already in the build; keys and plain text zeroed on drop.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+hkdf = "0.13"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 # The same major as argon2's, so the kit adds no second copy.
 getrandom = "0.4"
 # The open flags of a per-user pin file (coqui-access-kit).

@@ -540,3 +540,65 @@ async fn a_debug_line_of_every_record_holds_no_key_id_or_handle() {
         assert!(!shown.contains(leaked), "{leaked} in {shown}");
     }
 }
+
+#[tokio::test]
+async fn create_of_a_held_name_re_keys_nothing_and_change_of_a_missing_one_makes_nothing() {
+    use coqui_access::PutIntent;
+
+    let fixture = fixture();
+    let mut device = Device::new();
+    fixture.register("alice", &mut device).await.unwrap();
+    let held = fixture.credential_ids("alice");
+    let before = fixture.table.load().unwrap().revision;
+    let meant = |name: &str, intent| AccountPut {
+        name: name.to_owned(),
+        intent: Some(intent),
+        ..AccountPut::default()
+    };
+    // No registration begins for a name that is held, and an answer to one begun without an
+    // intent adds no passkey when the put meant to create.
+    let refused = fixture
+        .passkeys
+        .put(meant("alice", PutIntent::Create))
+        .unwrap_err();
+    assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+    assert!(fixture.pending.load().unwrap().records.is_empty());
+    let options = fixture.begin("alice");
+    let answer = Device::new().register(ORIGIN, &options).await.unwrap();
+    let refused = fixture
+        .passkeys
+        .put(AccountPut {
+            secret: Some(answer),
+            ..meant("alice", PutIntent::Create)
+        })
+        .unwrap_err();
+    assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+    for put in [
+        AccountPut {
+            disabled: Some(true),
+            ..meant("alice", PutIntent::Create)
+        },
+        AccountPut {
+            reset: true,
+            ..meant("alice", PutIntent::Create)
+        },
+    ] {
+        let refused = fixture.passkeys.put(put).unwrap_err();
+        assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+    }
+    assert_eq!(fixture.table.load().unwrap().revision, before);
+    assert_eq!(fixture.credential_ids("alice"), held);
+    // A change of a name nobody holds begins nothing and makes nothing.
+    for put in [
+        meant("bob", PutIntent::Change),
+        AccountPut {
+            disabled: Some(true),
+            ..meant("bob", PutIntent::Change)
+        },
+    ] {
+        let refused = fixture.passkeys.put(put).unwrap_err();
+        assert_eq!(status(&refused), Status::GUATIAO_ERR_NOT_FOUND);
+    }
+    assert!(fixture.pending.load().unwrap().records.is_empty());
+    assert_eq!(fixture.table.load().unwrap().revision, before);
+}
