@@ -18,6 +18,9 @@ gssapi = ["ldap3/gssapi"]
 # NTLM binds (SASL GSS-SPNEGO). sspi 0.16.1 does not compile against picky-krb 0.11.2 or later
 # nor picky 7.0.0-rc.18 or later, so those two are held at the last versions it builds with.
 ntlm = ["ldap3/ntlm", "dep:picky", "dep:picky-krb"]
+# `test_support::LdapStandIn`, a directory stand-in on a loopback socket for tests. Name it only
+# in `dev-dependencies`: it accepts what a directory would refuse.
+test-support = []
 
 [package.metadata.docs.rs]
 all-features = true
@@ -39,3 +42,15 @@ data-encoding.workspace = true
 getrandom.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "pool"
+required-features = ["test-support"]
+
+[[test]]
+name = "timeouts"
+required-features = ["test-support"]
+
+[[test]]
+name = "test_support"
+required-features = ["test-support"]

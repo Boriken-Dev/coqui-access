@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use coqui_access::guatiao::Status;
 use coqui_access::{Directory, Lookup};
-use support::{Behaviour, Stub, login, provider, within};
+use coqui_access_ldap::test_support::{Behaviour, LdapStandIn};
+use support::{login, provider, within};
 
 /// A login runs on its own thread; this is how long a test waits for one before it calls the
 /// login hung, well past the one-second limits the tests set.
@@ -17,7 +18,8 @@ const HUNG: Duration = Duration::from_secs(8);
 
 #[test]
 fn a_directory_that_never_answers_the_bind_times_out_within_the_setting_and_names_the_step() {
-    let stub = Stub::start(Behaviour::Silent);
+    let stub = LdapStandIn::start();
+    stub.set_behaviour(Behaviour::Silent);
     // The step's own setting wins over the default for every step.
     let accounts = Arc::new(provider(&stub.url(), |value| {
         value.set("timeout_seconds", 30_u32);
@@ -53,7 +55,8 @@ fn a_directory_that_never_answers_the_bind_times_out_within_the_setting_and_name
 
 #[test]
 fn a_search_that_gets_no_answer_times_out_within_the_default_and_names_the_step() {
-    let stub = Stub::start(Behaviour::BindThenSilent);
+    let stub = LdapStandIn::start();
+    stub.set_behaviour(Behaviour::BindThenSilent);
     // Only the default is set: every step takes it.
     let accounts = Arc::new(provider(&stub.url(), |value| {
         value.set("timeout_seconds", 1_u32);
@@ -84,8 +87,9 @@ fn a_search_that_gets_no_answer_times_out_within_the_default_and_names_the_step(
 
 #[test]
 fn a_tls_handshake_that_never_completes_times_out_and_names_the_step() {
-    let stub = Stub::start(Behaviour::Silent);
-    let url = format!("ldaps://127.0.0.1:{}", stub.port);
+    let stub = LdapStandIn::start();
+    stub.set_behaviour(Behaviour::Silent);
+    let url = stub.url().replacen("ldap://", "ldaps://", 1);
     let accounts = Arc::new(provider(&url, |value| {
         value.set("timeout_seconds", 30_u32);
         value.set("tls_timeout_seconds", 1_u32);
