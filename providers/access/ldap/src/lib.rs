@@ -65,6 +65,10 @@ pub const DEFAULT_OBJECT_FILTER: &str = "(&(objectCategory=person)(objectClass=u
 /// LDAP result code for credentials rejected by a directory.
 const INVALID_CREDENTIALS: u32 = 49;
 
+fn default_owner_attributes() -> Vec<String> {
+    vec!["objectGUID".to_owned(), "entryUUID".to_owned()]
+}
+
 /// LDAP authentication and query settings.
 #[derive(Clone, Describe)]
 #[non_exhaustive]
@@ -138,6 +142,10 @@ pub struct LdapAccountsConfig {
     /// Read nested groups with Active Directory's matching rule.
     #[map(default = false)]
     pub nested_groups: bool,
+    /// Attributes checked in order for [`Person::owner`], formatted in lower case as
+    /// `uuid:<text>`. Defaults to `["objectGUID", "entryUUID"]`.
+    #[map(default = default_owner_attributes())]
+    pub owner_attributes: Vec<String>,
     /// How long each step of reaching and asking the directory may take, in seconds, unless
     /// its own setting below says otherwise; values below one become one. A step that runs out
     /// of its time fails the login with an error that names the directory and the step.
@@ -196,6 +204,7 @@ impl fmt::Debug for LdapAccountsConfig {
             .field("group_filter", &self.group_filter)
             .field("group_base", &self.group_base)
             .field("nested_groups", &self.nested_groups)
+            .field("owner_attributes", &self.owner_attributes)
             .field("timeout_seconds", &self.timeout_seconds)
             .field("connect_timeout_seconds", &self.connect_timeout_seconds)
             .field("tls_timeout_seconds", &self.tls_timeout_seconds)
@@ -316,6 +325,7 @@ struct Found {
     display_name: Option<String>,
     email: Option<String>,
     groups: Vec<String>,
+    owner: Option<String>,
     disabled: bool,
 }
 
@@ -329,6 +339,13 @@ impl Ldap {
         }
         if !search::one_group(&config.object_filter) {
             return Err("object_filter must be one parenthesised filter".to_owned());
+        }
+        if config
+            .owner_attributes
+            .iter()
+            .any(|attr| attr.trim().is_empty() || attr.chars().any(char::is_control))
+        {
+            return Err("owner_attributes entries cannot be empty".to_owned());
         }
         let service = BindMethod::parse(&config.bind_method)?;
         let user = UserBind::parse(&config.user_bind)?;
@@ -606,6 +623,14 @@ impl Ldap {
         if !self.config.group_attribute.is_empty() {
             attributes.push(&self.config.group_attribute);
         }
+        for attr in &self.config.owner_attributes {
+            if !attributes
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(attr))
+            {
+                attributes.push(attr.as_str());
+            }
+        }
         attributes
     }
 
@@ -785,6 +810,7 @@ impl Ldap {
                 }
             }
         }
+        let owner = self.owner_of(&entry);
         Ok(Found {
             name: first(&self.config.name_attribute),
             disabled: search::disabled(first("userAccountControl").as_deref()),
@@ -799,8 +825,79 @@ impl Ldap {
                 .filter(|mail| !mail.is_empty()),
             dn: entry.dn,
             groups,
+            owner,
         })
     }
+
+    fn owner_of(&self, entry: &SearchEntry) -> Option<String> {
+        for attr in &self.config.owner_attributes {
+            let binary = entry
+                .bin_attrs
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(attr))
+                .and_then(|(_, values)| values.first());
+            if let Some(bytes) = binary {
+                if let Some(owner) = format_owner_bytes(attr, bytes) {
+                    return Some(owner);
+                }
+            }
+            let text = entry
+                .attrs
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(attr))
+                .and_then(|(_, values)| values.first());
+            if let Some(raw) = text {
+                if attr.eq_ignore_ascii_case("objectGUID") && raw.len() == 16 {
+                    if let Some(owner) = format_mixed_endian_guid(raw.as_bytes()) {
+                        return Some(owner);
+                    }
+                }
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && !trimmed.contains('\0') {
+                    return Some(format!("uuid:{}", trimmed.to_ascii_lowercase()));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn format_owner_bytes(attr: &str, bytes: &[u8]) -> Option<String> {
+    if attr.eq_ignore_ascii_case("objectGUID") {
+        return format_mixed_endian_guid(bytes);
+    }
+    if bytes.len() == 16 {
+        return Some(format_uuid_bytes(
+            u32::from_be_bytes(bytes[0..4].try_into().ok()?),
+            u16::from_be_bytes(bytes[4..6].try_into().ok()?),
+            u16::from_be_bytes(bytes[6..8].try_into().ok()?),
+            u16::from_be_bytes(bytes[8..10].try_into().ok()?),
+            &bytes[10..16],
+        ));
+    }
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    (!text.is_empty() && !text.contains('\0'))
+        .then(|| format!("uuid:{}", text.to_ascii_lowercase()))
+}
+
+fn format_mixed_endian_guid(bytes: &[u8]) -> Option<String> {
+    if bytes.len() != 16 {
+        return None;
+    }
+    Some(format_uuid_bytes(
+        u32::from_le_bytes(bytes[0..4].try_into().ok()?),
+        u16::from_le_bytes(bytes[4..6].try_into().ok()?),
+        u16::from_le_bytes(bytes[6..8].try_into().ok()?),
+        u16::from_be_bytes(bytes[8..10].try_into().ok()?),
+        &bytes[10..16],
+    ))
+}
+
+fn format_uuid_bytes(d1: u32, d2: u16, d3: u16, d4: u16, d5: &[u8]) -> String {
+    format!(
+        "uuid:{d1:08x}-{d2:04x}-{d3:04x}-{d4:04x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        d5[0], d5[1], d5[2], d5[3], d5[4], d5[5]
+    )
 }
 
 /// SASL GSSAPI as the process's own credentials; blocks on the ticket cache and the KDC.
@@ -914,6 +1011,7 @@ impl Authenticator for Ldap {
             0 => Ok(Verdict::Valid(Lookup {
                 by: "name".to_owned(),
                 value: found.name.unwrap_or(name),
+                owner: found.owner,
                 ..Lookup::default()
             })),
             INVALID_CREDENTIALS => Ok(Verdict::Invalid),
@@ -966,6 +1064,7 @@ fn person(found: Found) -> Person {
         display_name: found.display_name,
         email: found.email,
         groups: found.groups,
+        owner: found.owner,
         attributes: Default::default(),
     }
 }
@@ -1022,6 +1121,7 @@ mod tests {
             group_filter: None,
             group_base: None,
             nested_groups: false,
+            owner_attributes: default_owner_attributes(),
             timeout_seconds: 10,
             connect_timeout_seconds: None,
             tls_timeout_seconds: None,
@@ -1812,5 +1912,79 @@ mod tests {
         ldap.found(&mut directory, "eve").unwrap();
         ldap.found(&mut directory, "eve").unwrap();
         assert_eq!(sid_searches(&directory), 2);
+    }
+
+    #[test]
+    fn object_guid_binary_matches_ms_dtyp_mixed_endian_and_rfc_4122_dns_namespace() {
+        // Known pairs from Microsoft Open Specifications [MS-DTYP] section 2.3.4.2 / 2.3.4.3
+        // (`GUID` Packet Representation) and RFC 4122 Appendix C (NameSpace_DNS):
+        // Data1 (u32), Data2 (u16), Data3 (u16) are little-endian on the wire; Data4 ([u8; 8]) is
+        // big-endian.
+        let dns_namespace_le: [u8; 16] = [
+            0x10, 0xb8, 0xa7, 0x6b, // Data1 = 6ba7b810 (LE)
+            0xad, 0x9d, // Data2 = 9dad (LE)
+            0xd1, 0x11, // Data3 = 11d1 (LE)
+            0x80, 0xb4, // Data4[0..2] = 80b4 (BE)
+            0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8, // Data4[2..8] = 00c04fd430c8 (BE)
+        ];
+        assert_eq!(
+            format_mixed_endian_guid(&dns_namespace_le).as_deref(),
+            Some("uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+        );
+
+        let ms_dtyp_seq_le: [u8; 16] = [
+            0x33, 0x22, 0x11, 0x00, // Data1 = 00112233 (LE)
+            0x55, 0x44, // Data2 = 4455 (LE)
+            0x77, 0x66, // Data3 = 6677 (LE)
+            0x88, 0x99, // Data4[0..2] = 8899 (BE)
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, // Data4[2..8] = aabbccddeeff (BE)
+        ];
+        assert_eq!(
+            format_mixed_endian_guid(&ms_dtyp_seq_le).as_deref(),
+            Some("uuid:00112233-4455-6677-8899-aabbccddeeff")
+        );
+        assert_eq!(format_mixed_endian_guid(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn owner_attributes_reads_first_present_and_asks_for_them() {
+        let ldap = Ldap::new(config("ldaps://directory.example.org")).unwrap();
+        assert!(ldap.attributes().contains(&"objectGUID"));
+        assert!(ldap.attributes().contains(&"entryUUID"));
+
+        // Neither attribute -> None.
+        let mut directory = domain_directory(None);
+        let p = lookup(&mut directory, "name", "eve").unwrap();
+        assert_eq!(p.owner, None);
+        assert_eq!(p.id, "CN=Eve,OU=People,DC=example,DC=org");
+
+        // Both objectGUID (binary) and entryUUID (uppercase text) -> first in owner_attributes wins.
+        let mut both = domain_directory(None);
+        both.entries[0].attrs.insert(
+            "entryUUID".to_owned(),
+            vec!["550E8400-E29B-41D4-A716-446655440000".to_owned()],
+        );
+        both.entries[0].bin_attrs.insert(
+            "objectGUID".to_owned(),
+            vec![vec![
+                0x10, 0xb8, 0xa7, 0x6b, 0xad, 0x9d, 0xd1, 0x11, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4,
+                0x30, 0xc8,
+            ]],
+        );
+        let p_guid = lookup(&mut both, "name", "eve").unwrap();
+        assert_eq!(
+            p_guid.owner.as_deref(),
+            Some("uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+        );
+        assert_eq!(p_guid.id, "CN=Eve,OU=People,DC=example,DC=org");
+
+        // Custom owner_attributes order reversing to entryUUID -> entryUUID lowercase wins.
+        let mut flipped = config("ldaps://directory.example.org");
+        flipped.owner_attributes = vec!["entryUUID".to_owned(), "objectGUID".to_owned()];
+        let p_uuid = lookup_with(&mut both, flipped, "name", "eve").unwrap();
+        assert_eq!(
+            p_uuid.owner.as_deref(),
+            Some("uuid:550e8400-e29b-41d4-a716-446655440000")
+        );
     }
 }

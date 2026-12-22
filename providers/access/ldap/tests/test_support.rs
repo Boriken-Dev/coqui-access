@@ -27,6 +27,7 @@ fn person(name: &str, password: &str, attributes: &[(&str, &[&str])]) -> Entry {
                 )
             })
             .collect(),
+        ..Entry::default()
     }
 }
 
@@ -49,7 +50,7 @@ fn people() -> Vec<Entry> {
         Entry {
             dn: format!("cn=search,{BASE}"),
             password: "search-secret".to_owned(),
-            attributes: Vec::new(),
+            ..Entry::default()
         },
     ]
 }
@@ -632,4 +633,184 @@ fn malformed_input_ends_that_connection_and_nothing_else() {
         .len(),
         1
     );
+}
+
+#[test]
+fn ldap_owner_asks_for_entry_uuid_by_name_and_distinguishes_recreation_from_rename() {
+    use coqui_access::{Authenticator, Directory, Lookup, Verdict};
+
+    let stand_in = LdapStandIn::with_people(vec![
+        Entry {
+            dn: format!("cn=search,{BASE}"),
+            password: "search-secret".to_owned(),
+            ..Entry::default()
+        },
+        Entry {
+            dn: format!("cn=alice,ou=people,{BASE}"),
+            password: "pw".to_owned(),
+            attributes: vec![
+                ("sAMAccountName".to_owned(), vec!["alice".to_owned()]),
+                (
+                    "entryUUID".to_owned(),
+                    vec!["550E8400-E29B-41D4-A716-446655440000".to_owned()],
+                ),
+            ],
+            operational: vec!["entryUUID".to_owned()],
+            ..Entry::default()
+        },
+        Entry {
+            dn: format!("cn=bob,ou=people,{BASE}"),
+            password: "pw".to_owned(),
+            attributes: vec![("sAMAccountName".to_owned(), vec!["bob".to_owned()])],
+            binary: vec![(
+                "objectGUID".to_owned(),
+                vec![vec![
+                    0x10, 0xb8, 0xa7, 0x6b, 0xad, 0x9d, 0xd1, 0x11, 0x80, 0xb4, 0x00, 0xc0, 0x4f,
+                    0xd4, 0x30, 0xc8,
+                ]],
+            )],
+            ..Entry::default()
+        },
+        Entry {
+            dn: format!("cn=plain,ou=people,{BASE}"),
+            password: "pw".to_owned(),
+            attributes: vec![("sAMAccountName".to_owned(), vec!["plain".to_owned()])],
+            ..Entry::default()
+        },
+    ]);
+
+    // Operational `entryUUID` is omitted for empty/wildcard attribute lists on the wire.
+    let mut raw = connect(&stand_in);
+    raw.simple_bind(&format!("cn=search,{BASE}"), "search-secret")
+        .unwrap();
+    let wildcard = found(
+        &mut raw,
+        BASE,
+        Scope::Subtree,
+        "(sAMAccountName=alice)",
+        vec!["*"],
+    );
+    assert!(!wildcard[0].attrs.contains_key("entryUUID"));
+    let named = found(
+        &mut raw,
+        BASE,
+        Scope::Subtree,
+        "(sAMAccountName=alice)",
+        vec!["entryUUID"],
+    );
+    assert!(named[0].attrs.contains_key("entryUUID"));
+
+    let accounts = support::anonymous_provider(&stand_in.url(), |map| {
+        map.set("bind", format!("cn=search,{BASE}"));
+        map.set("bind_password", "search-secret");
+        map.set("allow_cleartext_password", true);
+        map.set("cache", false);
+    });
+
+    // `entryUUID` asked by name by provider -> lowercase `uuid:...`, `Person::id` stays DN.
+    let alice = accounts
+        .lookup(Lookup {
+            by: "name".to_owned(),
+            value: "alice".to_owned(),
+            ..Lookup::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(alice.id, format!("cn=alice,ou=people,{BASE}"));
+    assert_eq!(
+        alice.owner.as_deref(),
+        Some("uuid:550e8400-e29b-41d4-a716-446655440000")
+    );
+    // Authenticate also carries `owner` on Verdict::Valid(Lookup).
+    assert!(matches!(
+        accounts.authenticate(support::attempt("alice", "pw")).unwrap(),
+        Verdict::Valid(lookup)
+            if lookup.owner.as_deref() == Some("uuid:550e8400-e29b-41d4-a716-446655440000")
+    ));
+
+    // Binary `objectGUID` via `Entry::binary`.
+    let bob = accounts
+        .lookup(Lookup {
+            by: "name".to_owned(),
+            value: "bob".to_owned(),
+            ..Lookup::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bob.owner.as_deref(),
+        Some("uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+    );
+
+    // Entry with neither attribute has `owner: None`.
+    let plain = accounts
+        .lookup(Lookup {
+            by: "name".to_owned(),
+            value: "plain".to_owned(),
+            ..Lookup::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(plain.owner, None);
+
+    // Deleted and recreated at the same DN -> another owner; renamed/moved -> same owner.
+    stand_in.set_people(vec![
+        Entry {
+            dn: format!("cn=search,{BASE}"),
+            password: "search-secret".to_owned(),
+            ..Entry::default()
+        },
+        Entry {
+            dn: format!("cn=alice,ou=people,{BASE}"),
+            password: "pw2".to_owned(),
+            attributes: vec![
+                ("sAMAccountName".to_owned(), vec!["alice".to_owned()]),
+                (
+                    "entryUUID".to_owned(),
+                    vec!["11111111-2222-3333-4444-555555555555".to_owned()],
+                ),
+            ],
+            operational: vec!["entryUUID".to_owned()],
+            ..Entry::default()
+        },
+        Entry {
+            dn: format!("cn=bob-moved,ou=other,{BASE}"),
+            password: "pw".to_owned(),
+            attributes: vec![("sAMAccountName".to_owned(), vec!["bob-moved".to_owned()])],
+            binary: vec![(
+                "objectGUID".to_owned(),
+                vec![vec![
+                    0x10, 0xb8, 0xa7, 0x6b, 0xad, 0x9d, 0xd1, 0x11, 0x80, 0xb4, 0x00, 0xc0, 0x4f,
+                    0xd4, 0x30, 0xc8,
+                ]],
+            )],
+            ..Entry::default()
+        },
+    ]);
+
+    let recreated = accounts
+        .lookup(Lookup {
+            by: "name".to_owned(),
+            value: "alice".to_owned(),
+            ..Lookup::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(recreated.id, alice.id);
+    assert_ne!(recreated.owner, alice.owner);
+    assert_eq!(
+        recreated.owner.as_deref(),
+        Some("uuid:11111111-2222-3333-4444-555555555555")
+    );
+
+    let moved = accounts
+        .lookup(Lookup {
+            by: "name".to_owned(),
+            value: "bob-moved".to_owned(),
+            ..Lookup::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_ne!(moved.id, bob.id);
+    assert_eq!(moved.owner, bob.owner);
 }
