@@ -467,13 +467,14 @@ pub struct Refused { pub limit: Limit, pub answer_in: Duration }      // non_exh
 pub struct Tries;                       // Keyed (account() None) + guatiao: what a shared table keeps
 pub struct Device;                      // opaque; Debug shows nothing
 impl Devices {
-    pub fn new(key: &[u8], lasts: Duration) -> Self;
+    pub fn new(key: &[u8], lasts: Duration) -> Result<Self, SealError>;   // WeakKey under seal::LEAST_KEY_BYTES (32)
     pub fn mark(&self, account: &str, generation: u64, now: i64) -> String;
     pub fn known(&self, token: &str, account: &str, generation: u64, now: i64) -> Option<Device>;
 }
 impl Throttle {
     pub fn new(limits: ThrottleLimits) -> Self;                       // counts in this process, system clock
     pub fn shared(self, tries: Arc<dyn Table<Tries>>) -> Self;        // counts on one table for every process
+    pub fn keyed(self, key: &[u8]) -> Result<Self, SealError>;        // names as HMAC-SHA256 digests under key; WeakKey under 32 bytes
     pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
     pub fn limits(&self) -> &ThrottleLimits;
     pub fn begin(&self, from: Origin<'_>, who: Subject<'_>) -> Result<Attempt, Refused>;
@@ -505,8 +506,13 @@ impl Throttle {
   `per_person_day` a day, by the account's id; `clear_person` is an administrator's unlock.
 - A wait holds a connection: past `held_most` waiting at once a try is refused (`Limit::Held`, `answer_in` zero) and
   not counted. Any other refusal's `answer_in` is `refusal_s`. Tell the visitor the same whatever the limit.
-- Records keep the address (its /64 or /48 for IPv6), SHA-256 digests of account names and person ids, and the
-  times of tries; never a name. A try leaves its record when its window is over. At most `records_most` records of addresses, networks and
+- Records keep the address (its /64 or /48 for IPv6), digests of account names and person ids, and the
+  times of tries; never a name. A digest is plain SHA-256 unless the throttle is `keyed`, and then HMAC-SHA256 (`secret::mac`)
+  under the key: without a key, whoever steals a shared table can guess a password typed as a name from its digest. Every
+  process sharing a table needs the same key. `Devices` compares the account a mark is for by a digest of its own, kept only in
+  memory, so a known device matches a keyed throttle or not. A key under 32 bytes is `WeakKey` for `Devices::new` (anybody
+  would forge marks, each a fresh budget outside the other limits) and for `keyed`.
+- A try leaves its record when its window is over. At most `records_most` records of addresses, networks and
   accounts are kept: the oldest goes first, never one refusing somebody; when only such are left a new address
   counts on one shared `overflow` record under `per_unknown`. Records of devices, people, the unknown and the
   overflow come on top. On a shared table the count is kept as made; a full one gives up its oldest tenth, at most every ten seconds.

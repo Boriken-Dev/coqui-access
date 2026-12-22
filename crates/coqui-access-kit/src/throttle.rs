@@ -26,6 +26,7 @@ use coqui_access::guatiao::{FromValue, ToValue};
 use coqui_builder::Describe;
 use zeroize::Zeroizing;
 
+use crate::seal::{LEAST_KEY_BYTES, SealError};
 use crate::secret;
 use crate::table::{Keyed, Revision, Snapshot, SourceError, Table, UpdateOne, unix_now};
 
@@ -325,6 +326,7 @@ impl fmt::Debug for Device {
 
 const MARK_DOMAIN: &str = "coqui-access-kit device mark";
 const NAME_DOMAIN: &str = "coqui-access-kit throttle name";
+const DEVICE_ACCOUNT_DOMAIN: &str = "coqui-access-kit device account";
 const MARK_ID_BYTES: usize = 16;
 
 /// Marks a device that has signed in as an account: a token the host keeps in a cookie of its
@@ -351,19 +353,43 @@ fn normal(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// The digest an account's name is kept as: people type passwords into the name field.
-fn digest(name: &str) -> String {
-    secret::hash(&normal(name), Some(NAME_DOMAIN))[..32].to_owned()
+/// The digest an account's name is kept as: people type passwords into the name field. Keyed
+/// (HMAC-SHA256 under `key`) when the throttle is ([`Throttle::keyed`]), else a plain SHA-256.
+fn digest(key: Option<&[u8]>, name: &str) -> String {
+    let name = normal(name);
+    match key {
+        Some(key) => {
+            data_encoding::HEXLOWER.encode(&secret::mac(key, NAME_DOMAIN, &[name.as_bytes()]))[..32]
+                .to_owned()
+        }
+        None => secret::hash(&name, Some(NAME_DOMAIN))[..32].to_owned(),
+    }
+}
+
+/// The account a [`Device`] was marked for, as it compares it: a digest of its own, kept only
+/// in memory, so a keyed throttle still knows the device.
+fn device_account(name: &str) -> String {
+    secret::hash(&normal(name), Some(DEVICE_ACCOUNT_DOMAIN))
 }
 
 impl Devices {
     /// Marks made and checked under `key`, each good for `lasts` from when it was made.
-    pub fn new(key: &[u8], lasts: Duration) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::WeakKey`] for a key under [`LEAST_KEY_BYTES`]: with a weak key anybody
+    /// forges marks, each a fresh budget outside the other limits.
+    pub fn new(key: &[u8], lasts: Duration) -> Result<Self, SealError> {
+        if key.len() < LEAST_KEY_BYTES {
+            return Err(SealError::WeakKey {
+                least: LEAST_KEY_BYTES,
+            });
+        }
+        Ok(Self {
             key: Zeroizing::new(key.to_vec()),
             lasts,
             made: AtomicU64::new(0),
-        }
+        })
     }
 
     fn tag(&self, id: &[u8], made: i64, account: &str, generation: u64) -> [u8; secret::MAC_BYTES] {
@@ -426,7 +452,7 @@ impl Devices {
         }
         Some(Device {
             id: data_encoding::HEXLOWER.encode(id),
-            account: digest(account),
+            account: device_account(account),
         })
     }
 }
@@ -580,6 +606,8 @@ struct Rule<'a> {
 /// The failures inside a window, and the limits they are held to. See the module.
 pub struct Throttle {
     limits: ThrottleLimits,
+    /// The key names are digested under, when [`Throttle::keyed`] gave one.
+    names: Option<Zeroizing<Vec<u8>>>,
     local: Local,
     shared: Option<Arc<dyn Table<Tries>>>,
     /// The shared table's bounded records as last counted, and those made since.
@@ -597,6 +625,7 @@ impl fmt::Debug for Throttle {
             .debug_struct("Throttle")
             .field("limits", &self.limits)
             .field("shared", &self.shared.is_some())
+            .field("keyed", &self.names.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -626,6 +655,7 @@ impl Throttle {
         let _ = getrandom::fill(&mut seed);
         Self {
             limits,
+            names: None,
             local: Local::default(),
             shared: None,
             shared_len: AtomicUsize::new(0),
@@ -645,6 +675,33 @@ impl Throttle {
             shared: Some(tries),
             ..self
         }
+    }
+
+    /// The same, keeping names as HMAC-SHA256 digests under `key` (through [`secret::mac`]).
+    ///
+    /// Without a key a name is kept as its plain SHA-256 digest, so whoever steals a shared
+    /// table can guess a password typed as a name from it. Every process sharing a table needs
+    /// the same key, or each counts under names the others do not know. A device marked by
+    /// [`Devices`] is known whether or not the throttle is keyed.
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::WeakKey`] for a key under [`LEAST_KEY_BYTES`].
+    pub fn keyed(self, key: &[u8]) -> Result<Self, SealError> {
+        if key.len() < LEAST_KEY_BYTES {
+            return Err(SealError::WeakKey {
+                least: LEAST_KEY_BYTES,
+            });
+        }
+        Ok(Self {
+            names: Some(Zeroizing::new(key.to_vec())),
+            ..self
+        })
+    }
+
+    /// The digest `name` is kept as.
+    fn digest(&self, name: &str) -> String {
+        digest(self.names.as_deref().map(Vec::as_slice), name)
     }
 
     /// The same, reading the time from `clock`, in seconds since the Unix epoch.
@@ -906,13 +963,17 @@ impl Throttle {
         let window = limits.window();
         let method = who.method();
         let account = match who {
-            Subject::Account(name) => Some(digest(name)),
+            Subject::Account(name) => Some(self.digest(name)),
+            _ => None,
+        };
+        let device_of = match who {
+            Subject::Account(name) => Some(device_account(name)),
             _ => None,
         };
         let mut counted = Vec::new();
 
         // A device known for this account has its own budget, and nothing else counts it.
-        if let (Some(account), Some(device)) = (&account, from.device)
+        if let (Some(account), Some(device)) = (&device_of, from.device)
             && device.account == *account
         {
             let per_device = count(limits.per_device);
@@ -1090,7 +1151,7 @@ impl Throttle {
             check: &check,
             bounded: false,
         };
-        match self.count_on(now, &format!("person:{}", digest(person)), None, &rule) {
+        match self.count_on(now, &format!("person:{}", self.digest(person)), None, &rule) {
             Step::Counted(one) => Ok(Attempt {
                 wait: Duration::ZERO,
                 counted: vec![one],
@@ -1114,7 +1175,7 @@ impl Throttle {
 
     /// Forgets what was counted against `person`'s later steps: an administrator's unlock.
     pub fn clear_person(&self, person: &str) {
-        let key = format!("person:{}", digest(person));
+        let key = format!("person:{}", self.digest(person));
         let _ = self.local.remove(&key);
         if let Some(shared) = &self.shared {
             let _ = shared.remove(&key);

@@ -384,7 +384,8 @@ fn a_known_device_signs_in_while_its_account_is_guessed_from_a_hundred_addresses
     let devices = Devices::new(
         b"a key the host keeps for its device marks",
         Duration::from_secs(86_400 * 30),
-    );
+    )
+    .unwrap();
     for counts in BOTH {
         let rig = rig(counts, limits());
         let mark = devices.mark("Ana", 7, START - 60);
@@ -438,7 +439,7 @@ fn a_known_device_signs_in_while_its_account_is_guessed_from_a_hundred_addresses
 #[test]
 fn a_mark_of_an_older_generation_or_another_key_is_nobodys() {
     let lasts = Duration::from_secs(3_600);
-    let devices = Devices::new(b"a key the host keeps for its device marks", lasts);
+    let devices = Devices::new(b"a key the host keeps for its device marks", lasts).unwrap();
     let mark = devices.mark("ana", 3, START);
     assert!(devices.known(&mark, "ana", 3, START).is_some());
     assert!(devices.known(&mark, " ANA ", 3, START + 3_599).is_some());
@@ -454,7 +455,7 @@ fn a_mark_of_an_older_generation_or_another_key_is_nobodys() {
         devices.known(&mark, "ben", 3, START).is_none(),
         "another account"
     );
-    let other = Devices::new(b"another key altogether, of any length", lasts);
+    let other = Devices::new(b"another key altogether, of any length", lasts).unwrap();
     assert!(other.known(&mark, "ana", 3, START).is_none());
     let mut bytes = data_encoding::BASE64URL_NOPAD
         .decode(mark.as_bytes())
@@ -508,7 +509,8 @@ fn a_table_full_of_refusing_records_lets_a_new_address_in_slowly_and_never_a_dev
     let devices = Devices::new(
         b"a key the host keeps for its device marks",
         Duration::from_secs(3_600),
-    );
+    )
+    .unwrap();
     let mark = devices.mark("ana", 1, START);
     let device = devices.known(&mark, "ana", 1, START).unwrap();
     for counts in BOTH {
@@ -645,4 +647,61 @@ fn the_records_keep_digests_and_times_and_no_name() {
     for record in &snapshot.records {
         assert_eq!(record.account(), None, "nobody's account");
     }
+}
+
+const NAMES: &[u8] = b"the key names are digested under, thirty-two";
+
+#[test]
+fn a_weak_key_is_refused_for_marks_and_for_names() {
+    let short = [7u8; LEAST_KEY_BYTES - 1];
+    let lasts = Duration::from_secs(60);
+    assert!(matches!(
+        Devices::new(&short, lasts),
+        Err(SealError::WeakKey { least: 32 })
+    ));
+    assert!(matches!(
+        Throttle::new(limits()).keyed(&short),
+        Err(SealError::WeakKey { least: 32 })
+    ));
+    assert!(Devices::new(&[7u8; LEAST_KEY_BYTES], lasts).is_ok());
+    assert!(Throttle::new(limits()).keyed(NAMES).is_ok());
+}
+
+#[test]
+fn a_keyed_throttle_keeps_keyed_digests_counts_with_its_peers_and_knows_a_device() {
+    let table = Arc::new(Local::default());
+    let process = || {
+        Throttle::new(limits())
+            .shared(table.clone())
+            .keyed(NAMES)
+            .unwrap()
+    };
+    let keyed = process();
+    let origin = Origin::new("10.0.0.9".parse().ok());
+    let _ = keyed.begin(origin, ANA).unwrap();
+    let kept = format!("{:?}", table.load().unwrap().records);
+    assert!(kept.contains(&digest(Some(NAMES), "ana")), "{kept}");
+    assert!(
+        !kept.contains(&digest(None, "ana")),
+        "a plain digest is guessed from a stolen table"
+    );
+    assert!(!format!("{keyed:?}").contains("the key names"));
+    // Another process with the same key counts the same account.
+    let other = process();
+    for _ in 0..4 {
+        let _ = other.begin(origin, Subject::Account(" Ana ")).unwrap();
+    }
+    assert_eq!(other.begin(origin, ANA).unwrap_err().limit, Limit::Account);
+    // A device marked for the account is known to a keyed throttle: its own budget.
+    let devices = Devices::new(
+        b"a key the host keeps for its device marks",
+        Duration::from_secs(3_600),
+    )
+    .unwrap();
+    let mark = devices.mark("ana", 1, START);
+    let device = devices.known(&mark, "ana", 1, START).unwrap();
+    let attempt = keyed
+        .begin(origin.device(&device), ANA)
+        .expect("the owner's device is known when the throttle is keyed");
+    keyed.succeeded(attempt);
 }

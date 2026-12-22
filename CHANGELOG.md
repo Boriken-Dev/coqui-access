@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`Throttle::keyed(key)`: names kept as keyed digests.** HMAC-SHA256 through `secret::mac` under a key of at least 32 bytes
+  (`SealError::WeakKey` under it). Without it a name is kept as its plain SHA-256, and whoever steals a shared table can guess a
+  password typed as a name from it; every process sharing a table needs the same key. `Devices` compares the account a mark is
+  for by a digest of its own, so a known device still matches a keyed throttle.
+
 - **A record that cannot be read is never "no such account".** A table that reads record by record lists what it cannot read or
   open in `Snapshot::unreadable`; replace a sealing key without the old one and every sealed record is such. The key, password,
   mtls, totp and passkey providers now fail closed on it: `accounts()` lists it under its key with the new
@@ -139,6 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per challenge the flood left.
 
 ### Changed
+
+- **`Devices::new(key, lasts)` returns `Result<Devices, SealError>`:** a key under `seal::LEAST_KEY_BYTES` (32) is `WeakKey`. With
+  a weak key anybody forges marks, each a fresh budget outside the other limits.
 
 - **`Reloading::read` and `put_with` take a closure over `Records`, not `&[T]`, and `read`'s closure returns a `Result`.** Ask
   by key with `records.key(k)?`, by anything else with `records.find(..)?`, or walk `records.readable()` having decided what
