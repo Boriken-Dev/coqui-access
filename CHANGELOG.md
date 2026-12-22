@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `Table::put_new` (`Taken` when the key is held; by default through `update_one`), `check_intent`, and
   `Snapshot::unreadable`, the keys of records a table holds and cannot read: such a record fails a `get` of its own key only, is
   left out of a whole read and is never written over.
+- **A release checks where its dependencies come from.** The release workflow runs `tools/release_check.py` and stops when two
+  manifests name a shared crate from different sources, when the lock holds one git crate at two revisions, or when the lock
+  does not resolve from an empty cargo home. Test runs make the first two checks.
 
 - **`coqui_access_kit::secret::mac` and `verify_mac` keyed tags.** HMAC-SHA256 (RustCrypto `hmac`) under a key of any length over a
   domain, a zero byte and each part framed by its `u64` big-endian length; `verify_mac` compares in constant time and refuses a tag of
