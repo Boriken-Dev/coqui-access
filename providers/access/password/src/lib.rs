@@ -22,7 +22,7 @@ use coqui_access::{
 use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     Argon2Params, DEFAULT_MAX_PASSWORD_BYTES, Keyed, MemoryTable, PasswordHasher, RecordLimits,
-    Reloading, SourceError, Table, check_keys, is_password_hash, secret, unix_now,
+    Reloading, SourceError, Table, check_keys, is_password_hash, refuse_owner, secret, unix_now,
 };
 
 /// The most accounts a table may hold unless the builder says otherwise.
@@ -309,7 +309,7 @@ impl Directory for PasswordAccounts {
                     display_name: account.display_name.clone(),
                     email: account.email.clone(),
                     groups: account.groups.clone(),
-                    attributes: Default::default(),
+                    ..Person::default()
                 }))
             })
             .map_err(|reason| reason.reading("account table"))
@@ -345,6 +345,7 @@ impl Accounts for PasswordAccounts {
         if !self.limits.allows_field(&account.name) {
             return Err(ProviderError::bad_value("an account has a name"));
         }
+        refuse_owner(&account)?;
         if account.reset || account.unlock {
             return Err(ProviderError::unsupported(
                 "this provider keeps no reset mark or failure count",
@@ -763,5 +764,38 @@ mod tests {
                 .is_err()
         );
         assert!(accounts.remove("a".to_owned()).is_err());
+    }
+
+    #[test]
+    fn owner_only_and_claim_are_refused_as_unsupported() {
+        let (_, accounts) = with_accounts([]);
+        for rejected in [
+            AccountPut {
+                name: "alice".to_owned(),
+                secret: Some("password".to_owned()),
+                owner: Some("owner-1".to_owned()),
+                ..AccountPut::default()
+            },
+            AccountPut {
+                name: "alice".to_owned(),
+                secret: Some("password".to_owned()),
+                only: true,
+                ..AccountPut::default()
+            },
+            AccountPut {
+                name: "alice".to_owned(),
+                owner: Some("owner-1".to_owned()),
+                claim: true,
+                ..AccountPut::default()
+            },
+        ] {
+            let err = accounts.put(rejected).unwrap_err();
+            assert_eq!(
+                err.status,
+                coqui_access::guatiao::Status::GUATIAO_ERR_UNSUPPORTED,
+                "{err:?}"
+            );
+        }
+        assert!(accounts.accounts().unwrap().is_empty());
     }
 }
