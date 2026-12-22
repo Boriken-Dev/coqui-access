@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_ldap::test_support::LdapStandIn`, a directory stand-in for tests, behind the Cargo feature `test-support`.** It listens on
+  a loopback port the system picks, speaks no TLS, and answers a simple bind and a search: `with_people` checks a bind against the entry's
+  password (an unknown name answers as a wrong password does) and answers equality and presence filters joined by and, or and not, under
+  the base and scope asked, with only the attributes asked for (any other filter is a protocol error, never everybody). `start` accepts any
+  bind and finds nobody. `Behaviour` (`Answers { delay }`, `Silent`, `BindThenSilent`), `set_people`, `drop_connections`, and the counts
+  `binds`, `binds_as`, `searches`, `accepted`, `live` and `peak`. Malformed input ends that connection and never panics a thread; dropped, it
+  closes every connection, frees its port and joins its threads. It checks nothing a directory would: name it in `dev-dependencies` only.
 - **`coqui_access_claims::forwarded` reads who a proxied request comes from.** `ProxyTrust` (a `Describe` settings type, trusting nobody by
   default) and `Proxies::new` check which proxies are believed: `trusted` addresses and networks (`any`, a /0 and `address_header =
   "forwarded"` refused, an IPv4-mapped address or network read as the IPv4 one it maps), the address, certificate and subject headers, and

@@ -9,6 +9,8 @@ mod pool;
 mod primary;
 pub mod search;
 mod session;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use bind::{BindMethod, UserBind};
 
