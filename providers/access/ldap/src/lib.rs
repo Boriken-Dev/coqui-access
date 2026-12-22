@@ -836,10 +836,10 @@ impl Ldap {
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(attr))
                 .and_then(|(_, values)| values.first());
-            if let Some(bytes) = binary {
-                if let Some(owner) = format_owner_bytes(attr, bytes) {
-                    return Some(owner);
-                }
+            if let Some(bytes) = binary
+                && let Some(owner) = format_owner_bytes(attr, bytes)
+            {
+                return Some(owner);
             }
             let text = entry
                 .attrs
@@ -847,10 +847,11 @@ impl Ldap {
                 .find(|(name, _)| name.eq_ignore_ascii_case(attr))
                 .and_then(|(_, values)| values.first());
             if let Some(raw) = text {
-                if attr.eq_ignore_ascii_case("objectGUID") && raw.len() == 16 {
-                    if let Some(owner) = format_mixed_endian_guid(raw.as_bytes()) {
-                        return Some(owner);
-                    }
+                if attr.eq_ignore_ascii_case("objectGUID")
+                    && raw.len() == 16
+                    && let Some(owner) = format_mixed_endian_guid(raw.as_bytes())
+                {
+                    return Some(owner);
                 }
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() && !trimmed.contains('\0') {
