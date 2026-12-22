@@ -60,7 +60,7 @@ impl Offered {
         }
     }
 
-    /// What a waiting sign-in may use: the `offers` of [`Next::More`] in `coqui-access-kit`
+    /// What a waiting sign-in may use: the `offers` of `Next::More` of `coqui-access-kit`
     /// that `usable` accepts, with `ends` and `now` in Unix seconds. A sign-in that has
     /// already ended is 0 seconds from its end.
     pub fn next(offers: &[Offer], ends: i64, now: i64, usable: impl Fn(&Offer) -> bool) -> Self {
