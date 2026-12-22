@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_claims::forwarded` reads who a proxied request comes from.** `ProxyTrust` (a `Describe` settings type, trusting nobody by
+  default) and `Proxies::new` check which proxies are believed: `trusted` addresses and networks (`any`, a /0 and `address_header =
+  "forwarded"` refused, an IPv4-mapped address or network read as the IPv4 one it maps), the address, certificate and subject headers, and
+  `certificate_verified` (false by default, carried as `Presented::verified`: unverified, a certificate is good for a pinned fingerprint only), `Proxies::forwards_certificates`, `TrustError` (`key`, `entry`, `reason`; never a secret), and optionally a `secret_header` whose value must be one of the secrets given, compared in constant time against each. `Proxies::read` takes
+  a `PeerTrust` and the headers as bytes and answers a `Caller`: the client's address (the first hop from the right of the address header
+  that is no trusted proxy, `None` when that hop does not read or every hop is trusted), the certificate chain as `Forwarded::Absent`,
+  `Unreadable` (sent twice, not text, too long, too many, or one certificate that does not parse) or a `Presented` with its fingerprint,
+  the subject, and whether the peer was believed. `CertificateEncoding::Auto` tells base64 DER from PEM (plain, percent-encoded or folded
+  by tabs or spaces) by content and never reads Envoy's header. The front proxy must verify the certificate and strip these headers from
+  what a client sends.
+
 - **`coqui_access_kit::secret::mac` and `verify_mac` keyed tags.** HMAC-SHA256 (RustCrypto `hmac`) under a key of any length over a
   domain, a zero byte and each part framed by its `u64` big-endian length; `verify_mac` compares in constant time and refuses a tag of
   another length. `MAC_BYTES` is 32.
@@ -90,6 +101,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per challenge the flood left.
 
 ### Changed
+
+- **`coqui-access-proxy` is built on `coqui_access_claims::forwarded`.** Its settings, defaults (`certificate_encoding` stays `pem-url`)
+  and verdicts stand, except that every certificate of a forwarded chain must parse (a chain with one that does not is `Invalid`), a
+  chain holds at most 8 certificates, `certificate_encoding` accepts `auto`, `CertificateEncoding` is the shared one, a `trusted` entry of
+  prefix 0 is refused as `any` is, a header name that is no header's name is refused, and `ProxyWord::new` returns why, naming the key
+  and the entry. It reads the certificate as verified by the proxy, as its docs require.
 
 - **Wording and pins.** The documentation and doc comments describe a setting that differs from its default as a fact (what it changes), not as a judgement; no setting, default or refusal changed (`allow_cleartext_password` is still off by default, and a password over plain `ldap://` to another machine is still refused unless it is on). Built against guatiao b45fd713, coqui-builder fe34266e, coqui-peer b3129d74, coqui-peer-tls f0a039db and coqui-net-acl 5dde160a.
 - **The one-time code builder keeps only the digits range.** `skew`, `period` and `recovery_codes` have defaults and no

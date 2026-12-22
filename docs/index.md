@@ -39,6 +39,12 @@ Each is an ordinary library, built in code with a builder over a table you suppl
 default), and a `cdylib` (`coqui-access-<name>-plugin`) that builds it from a Guatiao config
 whose `source` object says where the records live.
 
+`coqui_access_proxy` believes what a reverse proxy at a trusted address forwards: an account
+name, the client's certificate or its subject. A server that reads those headers itself uses
+`coqui_access_claims::forwarded`, which the provider is built on. **The front proxy must verify the
+client certificate and must strip these headers from what a client sends**; nothing here checks
+a CA.
+
 [Sign-in policy](sign-in.md) is the contract a consumer follows to decide which methods a
 sign-in may use from where it is made, and when to ask for a second step.
 [Binding to a directory](ldap.md) says how the LDAP provider binds (password, Kerberos, NTLM, client
