@@ -12,10 +12,19 @@ exclude = [".*", "*.local.*"]
 
 [dependencies]
 coqui-access.workspace = true
+# The settings type of the proxies and the certificate encoding.
+coqui-builder.workspace = true
+# The networks of the proxies that are believed.
+coqui-net-acl.workspace = true
 # The named fields of a certificate.
 coqui-peer-tls = { workspace = true, features = ["fields"] }
 data-encoding.workspace = true
+# A forwarded certificate header: URL-encoded PEM.
+percent-encoding.workspace = true
+rustls-pki-types.workspace = true
 sha2.workspace = true
+# The secret a proxy sends, compared in constant time.
+subtle.workspace = true
 # The public key of a certificate.
 x509-parser.workspace = true
 

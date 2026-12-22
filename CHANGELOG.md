@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_claims::forwarded` reads who a proxied request comes from.** `ProxyTrust` (a `Describe` settings type, trusting nobody by
+  default) and `Proxies::new` check which proxies are believed: `trusted` addresses and networks (`any`, a /0 and `address_header =
+  "forwarded"` refused, an IPv4-mapped address or network read as the IPv4 one it maps), the address, certificate and subject headers, and
+  `certificate_verified` (false by default, carried as `Presented::verified`: unverified, a certificate is good for a pinned fingerprint only), `Proxies::forwards_certificates`, `TrustError` (`key`, `entry`, `reason`; never a secret), and optionally a `secret_header` whose value must be one of the secrets given, compared in constant time against each. `Proxies::read` takes
+  a `PeerTrust` and the headers as bytes and answers a `Caller`: the client's address (the first hop from the right of the address header
+  that is no trusted proxy, `None` when that hop does not read or every hop is trusted), the certificate chain as `Forwarded::Absent`,
+  `Unreadable` (sent twice, not text, too long, too many, or one certificate that does not parse) or a `Presented` with its fingerprint,
+  the subject, and whether the peer was believed. `CertificateEncoding::Auto` tells base64 DER from PEM (plain, percent-encoded or folded
+  by tabs or spaces) by content and never reads Envoy's header. The front proxy must verify the certificate and strip these headers from
+  what a client sends.
+- **`coqui_access_signin::enrolment`: whether a person has a factor, asked in one place.** It answers `Enrolled`, `Reset`,
+  `NotEnrolled` or `CannotTell` for the account stored under a key, so an account its provider cannot read is never taken for
+  none, which would let a password alone be enough. `unreadable` lists such accounts for an administrator, and
+  `AccountInfo::unreadable_at` gives the account's key as its `id` too.
 - **`Throttle::keyed(key)`: names kept as keyed digests.** HMAC-SHA256 through `secret::mac` under a key of at least 32 bytes
   (`SealError::WeakKey` under it). Without it a name is kept as its plain SHA-256, and whoever steals a shared table can guess a
   password typed as a name from it; every process sharing a table needs the same key. `Devices` compares the account a mark is
@@ -148,6 +162,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`coqui-access-proxy` is built on `coqui_access_claims::forwarded`.** Its settings, defaults (`certificate_encoding` stays `pem-url`)
+  and verdicts stand, except that every certificate of a forwarded chain must parse (a chain with one that does not is `Invalid`), a
+  chain holds at most 8 certificates, `certificate_encoding` accepts `auto`, `CertificateEncoding` is the shared one, a `trusted` entry of
+  prefix 0 is refused as `any` is, a header name that is no header's name is refused, and `ProxyWord::new` returns why, naming the key
+  and the entry. It reads the certificate as verified by the proxy, as its docs require.
 - **`Devices::new(key, lasts)` returns `Result<Devices, SealError>`:** a key under `seal::LEAST_KEY_BYTES` (32) is `WeakKey`. With
   a weak key anybody forges marks, each a fresh budget outside the other limits.
 

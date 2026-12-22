@@ -102,6 +102,30 @@ provider or rule name that is empty, over 256 bytes, or holds whitespace (a name
 control character. Method words beyond those of `coqui_access::methods` are allowed; a misspelt one
 makes its chain unsatisfiable.
 
+## Whether a person has a factor
+
+```rust
+pub enum Enrolment { Enrolled, Reset, NotEnrolled, CannotTell }   // exhaustive, must_use, Copy; no Default
+pub fn enrolment(accounts: &dyn Accounts, key: &str, also: &[&str], theirs: impl Fn(&AccountInfo) -> bool) -> Enrolment;
+pub fn unreadable(accounts: &dyn Accounts) -> Result<Vec<String>, ProviderError>;   // keys of accounts held and not readable
+```
+
+- Ask this of a second factor's provider and never read `accounts()` for it: an account the provider cannot read
+  (`AccountInfo::unreadable`) is easily taken for none, and then a password alone is enough.
+- `key` is the name the person's account is stored under there, the `AccountPut::name` the host enrolled them with.
+  Nothing else is known of an unreadable account, so with another name here it looks like nobody's. An empty key is
+  `CannotTell`. `also`: other names or ids a readable account of theirs may be listed under.
+- `theirs` is a further test of a readable account (`|_| true` for none): one it refuses counts for nothing, as when a
+  name was given to a new person. It is never asked of an unreadable one.
+- `CannotTell`: ask for the factor and refuse the sign-in; let nobody set a new one up. Also when the listing fails.
+  `Reset`: an administrator took it away; a new one may be set up only after the first step has passed.
+  `Enrolled` includes a disabled account, which its provider refuses; an account with a list of `credentials` and none in
+  it (passkeys) is `NotEnrolled`.
+- Of several accounts the strictest counts: `CannotTell`, `Enrolled`, `Reset`, `NotEnrolled`.
+- An unreadable account under none of the names changes nothing, or one broken record would stop everybody: log those of
+  `unreadable` and show them to an administrator.
+- It reads the whole listing: ask it off an async runtime's threads.
+
 ## Provider (`coqui_signin_rules`)
 
 Id `coqui_signin_rules`, name `Sign-in rules`, kind `SignInPolicy`, config `Described<SignInConfig>`.

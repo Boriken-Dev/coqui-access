@@ -186,9 +186,13 @@ an authenticator app, which works in a browser, a desktop app and a command line
   needs an `enrol` rule in the policy, so that a password accepted at the office cannot set up a
   factor that a stricter rule outside would later accept. With no `enrol` rule only an
   administrator enrols. An administrator can always enrol or reset anyone.
-- **Who has a code.** A consumer that decides from `accounts()` who is asked for a code counts an
-  account listed with `unreadable: Some(true)` as having one (its record is held and cannot be read,
-  sealed under a key no longer given, say), and one with `reset: Some(true)` as not. Every try at an
+- **Who has a code, or a passkey.** Ask `coqui_access_signin::enrolment(accounts, key, also, theirs)`
+  rather than read `accounts()` yourself. `key` is the name the consumer enrolled the person with. It answers
+  `Enrolled` (ask for the factor), `NotEnrolled`, `Reset` (an administrator took it away: a new one may be set up only
+  after the first step has passed, and who may take one away is the consumer's to decide) or `CannotTell`: the
+  account's record is held and cannot be read, sealed under a key no longer given, say, or the provider could not
+  be asked. On `CannotTell` ask for the factor and refuse the sign-in. `unreadable(accounts)` lists such
+  accounts for an administrator. Every try at an
   unreadable account is "could not find out", so that person is asked for the code and refused, never
   let in on the password alone, and nobody can set up a code in its place. An administrator resets or
   removes it, or gives the key back.
