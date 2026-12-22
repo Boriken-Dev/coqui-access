@@ -20,6 +20,9 @@ the caller hands it.
   cannot read in `Snapshot::unreadable` and never writes over them.
 - **Sealed secrets** - `Sealer` seals a record's secret fields with AES-256-GCM for their place
   (kind, key, part), under keys of at least 32 bytes that can be changed: the first seals, every one opens.
+- **Sign-in throttle** - `Throttle` says whether a sign-in may be tried before any directory is asked: by
+  address, IPv6 network, account and person, in this process or on a table every process shares; a device
+  `Devices` marked after a sign-in has its own budget, so guessing from elsewhere locks nobody out.
 - **Hashing** - `sha256:<hex>` or Argon2id, self-describing, constant-time verification.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
   constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::throttle`: how often a sign-in may be tried.** `Throttle::begin(origin, subject)` is asked before any account
+  or directory and counts the try as a failure in the step that checks the limits, so tries made at once never pass together;
+  `succeeded` and `not_judged` take it back. `ThrottleLimits` (all defaults a caller changes): `per_account` 5 and `per_address` 10 a
+  15-minute window per address and method, `per_network` 50 per IPv6 /48 (an address is its /64), `per_account_all` 100 with tries
+  slowed past `slow_after` 4, `per_unknown` 100 for visitors of unknown address, `per_person` 5 a window and `per_person_day` 20 for
+  later steps (`begin_step`), `held_most` 64 tries waiting at once, `records_most` 10,000 records, never dropping one that refuses
+  somebody. `Devices` marks a device after a sign-in with an HMAC tag over the account's generation; a known device has its own
+  `per_device` budget, so a guesser locks nobody out. Counts are the process's own or on a shared `Table<Tries>`; a table that fails
+  counts in the process. Records keep addresses, digests of names and times, never a name.
+
 - **`coqui_access_kit::db` (feature `db`): every kind's records in one database.** `AccessTables::declare` adds two tables to a
   host's coqui-db records schema, `(kind, key) -> record` with whose account it is, and `kind -> revision`; `DbTable` is the `Table`
   of one kind. Every change is one write transaction that holds both tables first, so writers in several processes on SQLite or

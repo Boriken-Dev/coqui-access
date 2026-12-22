@@ -13,8 +13,8 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 
 MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
 `getrandom`, `hkdf`, `hmac`, `sha2`, `subtle` and `zeroize`. No feature adds a format crate: a caller supplies its own codec. No
-`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `file` (feature `file`); the main
-items of the first three are re-exported at the root. Table errors are `SourceError`; codecs
+`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `file` (feature `file`); the main
+items of the first three, `seal` and `throttle` are re-exported at the root. Table errors are `SourceError`; codecs
 answer `CodecError`; helpers elsewhere return plain `String`s. None contains file contents or
 secrets.
 
@@ -420,6 +420,78 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
   id), and every row with no `account` whose key is (a row written before the column, where the key stood for it), in one
   write transaction; answers the rows taken by kind and moves each such kind's revision. The host lists no kinds.
 - Errors: a database failure is `Unavailable("the database: <coqui-db's message>")`, which never quotes a value.
+
+## Sign-in throttle (`coqui_access_kit::throttle`; `Throttle`, `ThrottleLimits`, `Devices` at the root)
+
+```rust
+pub const DEFAULT_PER_ACCOUNT: u32 = 5;
+pub struct ThrottleLimits {             // Describe; Copy; non_exhaustive; DEFAULT and Default; every key optional
+    pub window_s: u64,                  // 900: how long a failure counts
+    pub per_account: u32,               // 5: one address at one account, by one method
+    pub per_address: u32,               // 10: one address at any account, by one method
+    pub per_network: u32,               // 50: one IPv6 /48, by one method
+    pub per_account_all: u32,           // 100: one account from everywhere, known devices apart
+    pub per_device: u32,                // 5: one known device at its account
+    pub per_unknown: u32,               // 100: every visitor of unknown address together
+    pub slow_after: u32, pub slow_s: u64, pub slow_most_s: u64,   // 4, 2, 30: the account's failures slow each try
+    pub refusal_s: u64,                 // 2: the least time a refusal takes to be answered
+    pub per_person: u32, pub per_person_day: u32, pub day_s: u64, // 5, 20, 86400: later steps of one person
+    pub held_most: u32,                 // 64: tries waiting at once in this process
+    pub records_most: u32,              // 10000: records of addresses, networks and accounts
+}
+pub enum Subject<'a> { Account(&'a str), Certificate, Passkey }       // non_exhaustive; the method counted
+pub struct Origin<'a> { pub address: Option<IpAddr>, pub device: Option<&'a Device> }   // non_exhaustive; new(address), .device(&d)
+pub enum Limit { Account, Address, Network, AccountAll, Device, Unknown, Person, PersonDay, Held }   // non_exhaustive; for the log
+pub struct Refused { pub limit: Limit, pub answer_in: Duration }      // non_exhaustive
+#[must_use] pub struct Attempt { pub wait: Duration, .. }             // a failure until given back
+pub struct Tries;                       // Keyed (account() None) + guatiao: what a shared table keeps
+pub struct Device;                      // opaque; Debug shows nothing
+impl Devices {
+    pub fn new(key: &[u8], lasts: Duration) -> Self;
+    pub fn mark(&self, account: &str, generation: u64, now: i64) -> String;
+    pub fn known(&self, token: &str, account: &str, generation: u64, now: i64) -> Option<Device>;
+}
+impl Throttle {
+    pub fn new(limits: ThrottleLimits) -> Self;                       // counts in this process, system clock
+    pub fn shared(self, tries: Arc<dyn Table<Tries>>) -> Self;        // counts on one table for every process
+    pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
+    pub fn limits(&self) -> &ThrottleLimits;
+    pub fn begin(&self, from: Origin<'_>, who: Subject<'_>) -> Result<Attempt, Refused>;
+    pub fn begin_step(&self, person: &str) -> Result<Attempt, Refused>;
+    pub fn succeeded(&self, attempt: Attempt);
+    pub fn not_judged(&self, attempt: Attempt);
+    pub fn clear_person(&self, person: &str);
+    pub fn records(&self) -> usize;                                   // this process's records, every kind
+}
+```
+
+- Ask `begin` before any account or directory is asked: a refused try costs the directory nothing, so a guesser
+  never locks the account there (keep `per_account` below the directory's own threshold). A try counts as a
+  failure from `begin` on, in the same step that checks the limits, so tries made at once never pass together;
+  `succeeded` takes it back, and so does `not_judged` (a directory down, a table refusing), so an outage costs
+  nobody budget. A dropped `Attempt` stays a failure. `begin` and `begin_step` take no lock of the host's and
+  may be called from a request thread.
+- Counted per method (`password`, `certificate`, `passkey`): the address (IPv4, an IPv4-mapped address as IPv4,
+  IPv6 by its /64) holds `per_account` and `per_address` in one record; an IPv6 /48 holds `per_network`; the
+  account from everywhere holds `per_account_all` and slows each try past `slow_after` by `slow_s` more, at most
+  `slow_most_s` (`Attempt::wait`). No address known: every such visitor shares `per_unknown`, `per_account` too.
+  A refused later record gives back what earlier ones counted.
+- A known device (`Origin::device` with what `Devices::known` answered for the account tried) is counted against
+  `per_device` alone and never slowed: guessing from elsewhere locks nobody out. A mark is base64url of a random
+  id, the time made and an HMAC-SHA256 tag (`secret::mac`) over the id, that time, the account (trimmed,
+  lower-cased) and its `generation`; raise the generation on a password change, a sign-out everywhere and a removal
+  and every mark made before is nobody's. A mark older than `lasts` is nobody's. `Devices` keeps no table.
+- `begin_step(person)` counts a step after the first (a code, a second factor) against `per_person` a window and
+  `per_person_day` a day, by the account's id; `clear_person` is an administrator's unlock.
+- A wait holds a connection: past `held_most` waiting at once a try is refused (`Limit::Held`, `answer_in` zero) and
+  not counted. Any other refusal's `answer_in` is `refusal_s`. Tell the visitor the same whatever the limit.
+- Records keep the address (its /64 or /48 for IPv6), SHA-256 digests of account names and person ids, and the
+  times of tries; never a name. A try leaves its record when its window is over. At most `records_most` records of addresses, networks and
+  accounts are kept: the oldest goes first, never one refusing somebody; when only such are left a new address
+  counts on one shared `overflow` record under `per_unknown`. Records of devices, people, the unknown and the
+  overflow come on top. On a shared table the count is kept as made; a full one gives up its oldest tenth, at most every ten seconds.
+- A shared table that fails counts that try in this process: nothing is let by uncounted. Any `Table<Tries>`
+  serves, a `DbTable<Tries>` among them (`Tries` belongs to no account).
 
 ## Hashing (`coqui_access_kit::hash`) - use these with your own data
 
