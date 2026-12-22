@@ -395,6 +395,10 @@ pub trait Table<T>: Send + Sync {
     /// them. `MemoryTable`, `FileTable` and `DbTable` run the whole change in one write under
     /// their lock.
     ///
+    /// The default decides inside [`update`](Table::update) and puts one record there; a change
+    /// of several is then written one by one, so a table that several processes share implements
+    /// this itself.
+    ///
     /// # Errors
     ///
     /// When the table cannot be read, `make` refuses, or a removal or put fails.
@@ -402,15 +406,17 @@ pub trait Table<T>: Send + Sync {
     where
         T: Keyed,
     {
-        let snapshot = self.load()?;
-        let change = make(&snapshot.records)?;
-        if change.is_empty() {
-            return Ok(());
-        }
-        if change.remove.is_empty() && change.put.len() == 1 {
-            let mut put = change.put.into_iter().next();
-            return self.update(&mut |_| Ok(put.take()));
-        }
+        // Decided inside `update`, so that a table which locks there decides on what it holds.
+        let mut more = TableChange::none();
+        self.update(&mut |records| {
+            let mut change = make(records)?;
+            if change.remove.is_empty() && change.put.len() == 1 {
+                return Ok(change.put.pop());
+            }
+            more = change;
+            Ok(None)
+        })?;
+        let change = more;
         for key in &change.remove {
             self.remove(key)?;
         }
@@ -1716,6 +1722,31 @@ mod tests {
         );
         assert_eq!(table.load().unwrap().records, [name("b"), name("c")]);
         assert_eq!(table.load().unwrap().revision, after.revision);
+    }
+
+    #[test]
+    fn a_change_of_one_record_is_decided_inside_the_tables_own_update() {
+        // A table of a host's that locks in `update` alone; what it loads may be old by then.
+        struct Own(MemoryTable<Name>);
+        impl Table<Name> for Own {
+            fn load(&self) -> Result<Snapshot<Name>, SourceError> {
+                Ok(Snapshot::new(Revision::new(0), Vec::new()))
+            }
+            fn update(&self, make: &mut Update<'_, Name>) -> Result<(), SourceError> {
+                self.0.update(make)
+            }
+        }
+        let own = Own(MemoryTable::from_records([name("a")]));
+        let taken = own.mutate(&mut |records| {
+            if records.contains(&name("a")) {
+                return Err(SourceError::Others);
+            }
+            Ok(TableChange::put_one(name("b")))
+        });
+        assert_eq!(taken, Err(SourceError::Others));
+        own.mutate(&mut |_| Ok(TableChange::put_one(name("b"))))
+            .unwrap();
+        assert_eq!(own.0.load().unwrap().records, [name("a"), name("b")]);
     }
 
     #[test]

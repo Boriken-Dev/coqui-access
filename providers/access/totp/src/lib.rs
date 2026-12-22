@@ -723,17 +723,27 @@ impl TotpAccounts {
         account: &AccountPut,
         found: bool,
     ) -> Result<PutOutcome, ProviderError> {
-        if !found {
-            return Err(ProviderError::not_found("there is no such account"));
-        }
         if account.reset {
             // An enrolment begun before the reset would let the person set the factor up
-            // again without an administrator.
-            self.pending
-                .remove(&account.name)
-                .map_err(|reason| reason.writing("one-time code table"))?;
+            // again without an administrator, whether or not there is an account yet. One that
+            // cannot be read goes too, unless the caller names whose it should be.
+            let theirs = match self.pending.get(&account.name) {
+                Ok(entry) => entry
+                    .is_some_and(|entry| account.owner.is_none() || entry.owner == account.owner),
+                Err(SourceError::Unreadable) => account.owner.is_none(),
+                Err(reason) => return Err(reason.reading("one-time code table")),
+            };
+            if theirs {
+                self.pending
+                    .remove(&account.name)
+                    .map_err(|reason| reason.writing("one-time code table"))?;
+            }
         }
-        Ok(PutOutcome::default())
+        if found {
+            Ok(PutOutcome::default())
+        } else {
+            Err(ProviderError::not_found("there is no such account"))
+        }
     }
 
     fn begin(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {

@@ -802,3 +802,75 @@ fn unreadable_record_stops_enrolling_with_unreadable_and_remove_account_cleans_b
     assert_eq!(removed.total(), 1);
     assert!(peers.accounts().unwrap().is_empty());
 }
+
+#[test]
+fn an_account_made_again_takes_its_own_card_and_nobody_elses() {
+    for backend in [Backend::memory(), Backend::sqlite()] {
+        let peers = MtlsAccounts::builder()
+            .table(backend.table("test:mtls_again"))
+            .build()
+            .unwrap();
+        let (card, other) = (fp(), fp());
+        let owner_of = |pin: &str| match peers.authenticate(cert_attempt(pin)).unwrap() {
+            Verdict::Valid(lookup) => lookup.owner,
+            _ => None,
+        };
+        // The record that holds the card is the one that gives way.
+        peers.put(enrol_put("ana", &card, Some("o1"))).unwrap();
+        peers.put(enrol_put("ana", &card, Some("o2"))).unwrap();
+        assert_eq!(owner_of(&card).as_deref(), Some("o2"));
+        assert_eq!(peers.accounts().unwrap().len(), 1);
+        let refused = peers.put(enrol_put("ben", &card, Some("o3"))).unwrap_err();
+        assert!(is_others(&refused), "{refused:?}");
+
+        // The same for somebody renamed to the name of an account that is gone.
+        peers.put(enrol_put("old", &other, Some("o4"))).unwrap();
+        peers.put(enrol_put("ana", &card, Some("o4"))).unwrap();
+        assert_eq!(owner_of(&card).as_deref(), Some("o4"));
+        assert_eq!(owner_of(&other).as_deref(), Some("o4"));
+        assert_eq!(peers.accounts().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn enabling_a_disabled_peer_left_with_no_pin_lets_them_enrol_again() {
+    let peers = MtlsAccounts::builder().build().unwrap();
+    let set = |disabled: bool| AccountPut {
+        name: "ana".to_owned(),
+        disabled: Some(disabled),
+        ..AccountPut::default()
+    };
+    let card = fp();
+    peers.put(enrol_put("ana", &card, Some("o1"))).unwrap();
+    peers.put(set(true)).unwrap();
+    peers
+        .put(enrol_put("ana", &format!("remove:{card}"), Some("o1")))
+        .unwrap();
+    let refused = peers.put(enrol_put("ana", &card, Some("o1"))).unwrap_err();
+    assert!(is_disabled(&refused), "{refused:?}");
+    peers.put(set(false)).unwrap();
+    assert!(peers.accounts().unwrap().is_empty());
+    peers.put(enrol_put("ana", &card, Some("o1"))).unwrap();
+}
+
+#[test]
+fn a_pin_source_goes_by_the_directorys_owner_before_its_id() {
+    let peers = MtlsAccounts::builder().build().unwrap();
+    let card = fp();
+    peers.put(enrol_put("ana", &card, Some("uuid:1"))).unwrap();
+    let mut pins = PinSet::default();
+    pins.fingerprint = Some(card);
+    let check = |id: &str, owner: Option<&str>| {
+        let person = Person {
+            id: id.to_owned(),
+            name: "ana".to_owned(),
+            owner: owner.map(str::to_owned),
+            ..Person::default()
+        };
+        peers.check(&person, &pins).unwrap()
+    };
+    assert_eq!(check("cn=ana", Some("uuid:1")), PinCheck::Holds);
+    assert_eq!(check("cn=ana", Some("uuid:2")), PinCheck::Absent);
+    assert_eq!(check("uuid:1", None), PinCheck::Holds);
+    assert_eq!(check("uuid:1", Some("uuid:2")), PinCheck::Absent);
+}

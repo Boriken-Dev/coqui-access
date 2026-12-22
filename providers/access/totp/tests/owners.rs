@@ -845,3 +845,37 @@ fn only_is_one_write_owned_only_and_unreadable_rules() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_reset_takes_an_enrolment_waiting_with_no_account_behind_it() {
+    for harness in [memory_harness(|b| b), sqlite_harness(|b| b)] {
+        let reset = |owner: Option<&str>| {
+            harness.totp.put(AccountPut {
+                name: "ana".to_owned(),
+                owner: owner.map(str::to_owned),
+                reset: true,
+                ..AccountPut::default()
+            })
+        };
+        let begin = || {
+            harness
+                .totp
+                .put(AccountPut {
+                    name: "ana".to_owned(),
+                    owner: Some("o1".to_owned()),
+                    ..AccountPut::default()
+                })
+                .unwrap()
+        };
+        let waiting = || harness.pending.load().unwrap().records.len();
+
+        begin();
+        assert!(reset(Some("o2")).is_err());
+        assert_eq!(waiting(), 1, "somebody else's is left alone");
+        assert!(reset(Some("o1")).is_err());
+        assert_eq!(waiting(), 0);
+        begin();
+        assert!(reset(None).is_err());
+        assert_eq!(waiting(), 0);
+    }
+}

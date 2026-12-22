@@ -143,7 +143,8 @@ pub struct LdapAccountsConfig {
     #[map(default = false)]
     pub nested_groups: bool,
     /// Attributes checked in order for [`Person::owner`], formatted in lower case as
-    /// `uuid:<text>`. Defaults to `["objectGUID", "entryUUID"]`.
+    /// `uuid:<text>`; a value that is not an identifier of 128 bits is passed over. Defaults to
+    /// `["objectGUID", "entryUUID"]`.
     #[map(default = default_owner_attributes())]
     pub owner_attributes: Vec<String>,
     /// How long each step of reaching and asking the directory may take, in seconds, unless
@@ -853,9 +854,8 @@ impl Ldap {
                 {
                     return Some(owner);
                 }
-                let trimmed = raw.trim();
-                if !trimmed.is_empty() && !trimmed.contains('\0') {
-                    return Some(format!("uuid:{}", trimmed.to_ascii_lowercase()));
+                if let Some(owner) = owner_text(raw) {
+                    return Some(owner);
                 }
             }
         }
@@ -876,8 +876,16 @@ fn format_owner_bytes(attr: &str, bytes: &[u8]) -> Option<String> {
             &bytes[10..16],
         ));
     }
-    let text = std::str::from_utf8(bytes).ok()?.trim();
-    (!text.is_empty() && !text.contains('\0'))
+    owner_text(std::str::from_utf8(bytes).ok()?)
+}
+
+/// `text` as an owner when it is written as an identifier of 128 bits, however it is hyphenated:
+/// any other text may be given to somebody else.
+fn owner_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    let digits = text.bytes().filter(u8::is_ascii_hexdigit).count();
+    let hyphens = text.bytes().filter(|byte| *byte == b'-').count();
+    (digits == 32 && digits + hyphens == text.len())
         .then(|| format!("uuid:{}", text.to_ascii_lowercase()))
 }
 
@@ -1945,6 +1953,18 @@ mod tests {
             Some("uuid:00112233-4455-6677-8899-aabbccddeeff")
         );
         assert_eq!(format_mixed_endian_guid(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn an_owner_is_an_identifier_and_never_another_text() {
+        let mut directory = domain_directory(None);
+        for text in ["Ana", "ana@example.org", "", "12345678"] {
+            directory.entries[0]
+                .attrs
+                .insert("entryUUID".to_owned(), vec![text.to_owned()]);
+            let found = lookup(&mut directory, "name", "eve").unwrap();
+            assert_eq!(found.owner, None, "{text:?}");
+        }
     }
 
     #[test]

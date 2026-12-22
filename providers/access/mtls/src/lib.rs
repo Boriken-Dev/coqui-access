@@ -413,7 +413,8 @@ impl MtlsAccountsBuilder {
     }
 
     /// How [`PinSource::check`](coqui_access_kit::pins::PinSource::check) derives the owner
-    /// text to compare from the directory's [`Person`]. Default: `Person::id`.
+    /// text to compare from the directory's [`Person`]. Default: `Person::owner`, or `Person::id`
+    /// where the directory gives none.
     #[must_use]
     pub fn owner_of(
         mut self,
@@ -563,7 +564,7 @@ impl MtlsAccounts {
             waiting_limits: default_waiting_limits(),
             waits: None,
             owned_only: false,
-            owner_of: Arc::new(|person| person.id.clone()),
+            owner_of: Arc::new(|person| person.owner.clone().unwrap_or_else(|| person.id.clone())),
             clock: Arc::new(unix_now),
         }
     }
@@ -905,6 +906,9 @@ impl Accounts for MtlsAccounts {
                     if let Some(disabled) = account.disabled {
                         peer.disabled = disabled;
                     }
+                    if !peer.disabled && peer.pin_count() == 0 {
+                        return Ok((TableChange::remove_one(&peer.name), Vec::new()));
+                    }
                     Ok((TableChange::put_one(peer), Vec::new()))
                 }
                 PutKind::Enrol => {
@@ -928,8 +932,11 @@ impl Accounts for MtlsAccounts {
                         }
                         coqui_access_kit::EnrolTarget::Fresh => None,
                     };
+                    // With an owner, a record of somebody else's under this name is a gone
+                    // account's, and gives way to this one.
                     if let Some(holder) = records.find(|peer| peer.holds(&normal))?
                         && target_key.as_deref() != Some(holder.key().as_ref())
+                        && !(account.owner.is_some() && holder.name == account.name)
                     {
                         return Err(SourceError::Others);
                     }

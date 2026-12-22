@@ -573,6 +573,11 @@ never reused, no NUL — a host whose OS ids can be reused includes both uid and
   it to the account it is signing in and refuses a mismatch. Turn on `owned_only` once existing
   unowned records have been claimed (`AccountPut::claim = true` with `owner` and nothing else) so
   records without an owner cannot open any account.
+- **Asking who has a factor.** Pass `coqui_access_signin::enrolment` a `theirs` that compares the owner:
+  `|held| held.owner.as_deref().is_none_or(|owner| owner == theirs)`. A record that names nobody counts as
+  theirs until it is claimed: taking it for nobody's would let a password alone sign in.
+- **Removing an account.** `AccessTables::remove_account` goes by the owner where a record names one, so give
+  it the owner beside the name and the id.
 - **Enrolling, changing, and replacing.** In `coqui_access_mtls`, `coqui_access_passkey`, and
   `coqui_access_totp`, enrolling with `owner` creates a new record, atomically moves an owner's
   existing record when renamed, or replaces a gone owner's record whole (only at confirmation for

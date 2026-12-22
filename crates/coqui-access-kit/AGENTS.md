@@ -453,7 +453,7 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
   `update`, `update_one`), so one name is one account across keys and passwords.
 - `sealed(sealer)`: each secret `Sealable` names is sealed for `kind`, the key and its part before it is written and
   opened as it is read. A sealer with no key makes every read and write `Unavailable`; a secret is never kept in the clear.
-- `remove_account(known_as)`: every row of every kind whose `account` is one of `known_as` (pass the account's name and its
+- `remove_account(known_as)`: every row of every kind whose `account` is one of `known_as` (pass the account's owner, its name and its
   id), and every row with no `account` whose key is (a row written before the column, where the key stood for it), in one
   write transaction; answers the rows taken by kind and moves each such kind's revision. The host lists no kinds.
 - Errors: a database failure is `Unavailable("the database: <coqui-db's message>")`, which never quotes a value.

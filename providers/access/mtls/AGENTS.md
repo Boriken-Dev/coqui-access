@@ -53,7 +53,7 @@ impl MtlsAccountsBuilder {
     pub fn waiting_limits(self, limits: WaitingLimits) -> Self;        // default default_waiting_limits()
     pub fn waits(self, duration: Duration) -> Self;                    // how long unaccepted entries wait (default indefinite; ZERO keeps none)
     pub fn owned_only(self, owned_only: bool) -> Self;                 // default false; true refuses unowned records
-    pub fn owner_of(self, f: impl Fn(&Person) -> String + Send + Sync + 'static) -> Self;   // PinSource::check key (default Person::id)
+    pub fn owner_of(self, f: impl Fn(&Person) -> String + Send + Sync + 'static) -> Self;   // PinSource::check key (default Person::owner, else Person::id)
     pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
     pub fn trust(self, trust: TrustMode) -> Self;                      // default Pinned
     pub fn ca(self, ca: coqui_peer_tls::CaPolicy) -> Self;             // needed by Ca and PinnedOrCa
@@ -125,7 +125,7 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
   a gone owner's record whole, or answers `unowned` over an unowned record (and `disabled` without
   lifting it over a disabled record of the same owner). `remove:` before a pin takes that pin away
   alone; removing the last pin deletes an enabled record, or leaves a disabled record pinless so
-  re-enrolling cannot lift `disabled`. A pin held by another account is refused (`error::others()`).
+  re-enrolling cannot lift `disabled` (enabling that record takes it away). A pin held by another account is refused (`error::others()`).
   Changes (`remove:`, `disabled`, `groups`) with an `owner` return `GUATIAO_ERR_NOT_FOUND` unless
   the record at `name` belongs to that owner. `expires_unix` is refused. Putting a fingerprint removes
   it from the waiting list. A read-only peer table answers `GUATIAO_ERR_UNSUPPORTED`; a refused pin
