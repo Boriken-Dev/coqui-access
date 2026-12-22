@@ -48,7 +48,8 @@ impl Accounts for Keys { /* accounts, put, remove */ }
   `Unknown`; known but disabled or past `expires_unix`: `Invalid`; valid:
   `Lookup { by: "id", value: id }`. Argon2id records cost one verification each per attempt.
 - `lookup` finds taken (enabled, unexpired) records only.
-- `put` never accepts a secret: a key is made here. A new account gets a key and a random id;
+- `put` refuses `owner`, `only` and `claim` (`GUATIAO_ERR_UNSUPPORTED`), and never accepts a secret:
+  a key is made here. A new account gets a key and a random id;
   an existing account with no `groups`, `disabled` or `expires_unix` said is given another key
   (the old one becomes `Unknown`); otherwise the fields change and the key stays. New keys are
   kept with the builder `key_hash`; existing records keep theirs. The key is answered once in
