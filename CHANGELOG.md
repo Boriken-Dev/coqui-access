@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A release checks where its dependencies come from.** The release workflow runs `tools/release_check.py` and stops when two
+  manifests name a shared crate from different sources, when the lock holds one git crate at two revisions, or when the lock
+  does not resolve from an empty cargo home. Test runs make the first two checks.
+
 - **`coqui_access_kit::secret::mac` and `verify_mac` keyed tags.** HMAC-SHA256 (RustCrypto `hmac`) under a key of any length over a
   domain, a zero byte and each part framed by its `u64` big-endian length; `verify_mac` compares in constant time and refuses a tag of
   another length. `MAC_BYTES` is 32.

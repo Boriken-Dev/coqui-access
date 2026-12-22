@@ -67,9 +67,10 @@ Regenerate the kind description after a deliberate contract change:
 - `.github/workflows/test.yml` runs fmt, clippy, tests and strict rustdoc on Linux, macOS and
   Windows, on stable and Rust 1.89, on demand and on `ci-*` tags.
 - `.github/workflows/docs.yml` builds the narrative site and Rust API reference and deploys
-  Pages. `release.yml` gates a source release on tests and a strict docs build; a `v*` tag
+  Pages. `release.yml` gates a source release on tests, a strict docs build and
+  `tools/release_check.py`; a `v*` tag
   requires the owner's authorization for that release.
 - `.github/workflows/cla.yaml` asks outside contributors to sign `CLA.md`.
-- Before a release, `python tools/release_check.py` checks that the workspace manifests name each shared crate from one source,
+- `python tools/release_check.py`, which a release runs and a test run does without its fetch, checks that the workspace manifests name each shared crate from one source,
   that `Cargo.lock` holds each git crate at one revision, and that the lock resolves with `cargo fetch --locked` from an empty
   cargo home (`--no-fetch` skips that network step). It tags and publishes nothing.
