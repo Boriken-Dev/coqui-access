@@ -41,7 +41,10 @@ struct CountingTable {
     inner: Arc<dyn Table<SessionRecord>>,
     writes: AtomicUsize,
     refuse_writes: AtomicBool,
+    fail_put_new: AtomicBool,
     fail_reads: AtomicBool,
+    invalid_reads: AtomicBool,
+    fail_sweeps: AtomicBool,
 }
 
 impl CountingTable {
@@ -50,7 +53,10 @@ impl CountingTable {
             inner,
             writes: AtomicUsize::new(0),
             refuse_writes: AtomicBool::new(false),
+            fail_put_new: AtomicBool::new(false),
             fail_reads: AtomicBool::new(false),
+            invalid_reads: AtomicBool::new(false),
+            fail_sweeps: AtomicBool::new(false),
         }
     }
 
@@ -59,7 +65,9 @@ impl CountingTable {
     }
 
     fn check_read(&self) -> Result<(), SourceError> {
-        if self.fail_reads.load(Ordering::SeqCst) {
+        if self.invalid_reads.load(Ordering::SeqCst) {
+            Err(SourceError::invalid("corrupt session table"))
+        } else if self.fail_reads.load(Ordering::SeqCst) {
             Err(SourceError::unavailable("table read failed"))
         } else {
             Ok(())
@@ -97,6 +105,9 @@ impl Table<SessionRecord> for CountingTable {
 
     fn put_new(&self, record: SessionRecord) -> Result<(), SourceError> {
         self.check_write()?;
+        if self.fail_put_new.load(Ordering::SeqCst) {
+            return Err(SourceError::unavailable("put_new failed"));
+        }
         self.inner.put_new(record)
     }
 
@@ -128,6 +139,25 @@ impl Table<SessionRecord> for CountingTable {
     fn remove_account(&self, account: &str) -> Result<usize, SourceError> {
         self.check_write()?;
         self.inner.remove_account(account)
+    }
+
+    fn remove_where(
+        &self,
+        condition: &mut dyn FnMut(&SessionRecord) -> bool,
+    ) -> Result<usize, SourceError> {
+        self.check_read()?;
+        if self.fail_sweeps.load(Ordering::SeqCst) {
+            return Err(SourceError::unavailable("sweep write refused"));
+        }
+        if self.refuse_writes.load(Ordering::SeqCst) {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            return Err(SourceError::unavailable("table write refused"));
+        }
+        let removed = self.inner.remove_where(condition)?;
+        if removed > 0 {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(removed)
     }
 }
 
@@ -223,26 +253,16 @@ fn fixed_end_and_idle_time_each_alone_and_both_and_neither(factory: &dyn StoreFa
     ));
 
     // Neither lasts_s nor idle_s is refused by new.
-    let now = Arc::new(AtomicI64::new(START));
-    let neither = with_clock(
-        factory.fresh(),
-        SessionLimits::default().lasts_s(None).idle_s(None),
-        &now,
-    );
-    let (tok_none, s_none) = neither.issue(signed_in("ana", &[methods::KEY])).unwrap();
-    assert_eq!(s_none.until, None);
-    let Checked::Stands(st) = neither.check(&tok_none).unwrap() else {
-        panic!();
-    };
-    assert_eq!(st.ends(), None);
-    now.store(START + 10_000_000, Ordering::SeqCst);
     assert!(matches!(
-        neither.check(&tok_none).unwrap(),
-        Checked::Stands(_)
+        Sessions::new(
+            factory.fresh(),
+            SessionLimits::default().lasts_s(None).idle_s(None),
+        ),
+        Err(SessionError::Refused(_))
     ));
 
     // Fixed end alone: never moved on by use or touch.
-    now.store(START, Ordering::SeqCst);
+    let now = Arc::new(AtomicI64::new(START));
     let fixed = with_clock(
         factory.fresh(),
         SessionLimits::default().lasts_s(Some(100)).idle_s(None),
@@ -414,7 +434,7 @@ fn is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives
     now.store(START, Ordering::SeqCst);
     let no_idle = with_clock(
         factory.fresh(),
-        SessionLimits::default().lasts_s(None).idle_s(None),
+        SessionLimits::default().lasts_s(Some(86_400)).idle_s(None),
         &now,
     );
     let (tok_hr, _) = no_idle.issue(signed_in("ana", &[methods::KEY])).unwrap();
@@ -453,7 +473,7 @@ fn host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle(
 fn per_person_eviction_programs_apart_off_and_concurrent(factory: &dyn StoreFactory) {
     let table = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
-    let limits = SessionLimits::default().lasts_s(None).per_person(Some(2));
+    let limits = SessionLimits::default().per_person(Some(2));
     let sessions = with_clock(table, limits, &now);
 
     let (p1, s1) = sessions
@@ -776,24 +796,233 @@ fn unavailable_table_is_never_gone_and_person_supports_nul_and_newlines(
         Err(SessionError::Unavailable(_))
     ));
     table.fail_reads.store(false, Ordering::SeqCst);
+
+    // Invalid read errors from the table are also Unavailable, never Refused or Gone.
+    table.invalid_reads.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        sessions.check(&tok1),
+        Err(SessionError::Unavailable(_))
+    ));
+    assert!(matches!(
+        sessions.standing(&s1.id),
+        Err(SessionError::Unavailable(_))
+    ));
+    assert!(matches!(
+        sessions.list(p1),
+        Err(SessionError::Unavailable(_))
+    ));
+    table.invalid_reads.store(false, Ordering::SeqCst);
     assert!(matches!(sessions.check(&tok2).unwrap(), Checked::Stands(_)));
 }
 
-fn run_suite(factory: &dyn StoreFactory) {
-    token_verification_and_no_secret_in_table_debug_or_errors(factory);
-    fixed_end_and_idle_time_each_alone_and_both_and_neither(factory);
-    check_and_standing_write_nothing(factory);
-    is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives(factory);
-    host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle(factory);
-    per_person_eviction_programs_apart_off_and_concurrent(factory);
-    every_which_and_end_id(factory);
-    future_times_and_password_within(factory);
-    unavailable_table_is_never_gone_and_person_supports_nul_and_newlines(factory);
+fn issue_stores_before_evicting(factory: &dyn StoreFactory) {
+    // Failed store does not evict an existing session.
+    let raw = factory.fresh();
+    let table = Arc::new(CountingTable::new(raw.clone()));
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default()
+        .lasts_s(Some(100))
+        .idle_s(None)
+        .per_person(Some(2));
+    let sessions = with_clock(table.clone(), limits, &now);
+
+    let (p1, _s1) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    now.store(START + 50, Ordering::SeqCst);
+    let (p2, _s2) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+
+    table.fail_put_new.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        sessions.issue(signed_in("ana", &[methods::PASSWORD])),
+        Err(SessionError::Unavailable(_))
+    ));
+    table.fail_put_new.store(false, Ordering::SeqCst);
+    assert!(matches!(sessions.check(&p1).unwrap(), Checked::Stands(_)));
+    assert!(matches!(sessions.check(&p2).unwrap(), Checked::Stands(_)));
 }
 
-#[test]
-fn sessions_suite_over_memory_table() {
-    run_suite(&MemoryFactory);
+fn per_person_removes_expired_and_does_not_count_them(factory: &dyn StoreFactory) {
+    let raw = factory.fresh();
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default()
+        .lasts_s(Some(100))
+        .idle_s(None)
+        .per_person(Some(2));
+    let sessions = with_clock(raw.clone(), limits, &now);
+
+    let (p1, s1) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    now.store(START + 50, Ordering::SeqCst);
+    let (p2, _s2) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+
+    // Expired session (even if checked more recently than a live one) is removed and does not
+    // count toward per_person.
+    now.store(START + 90, Ordering::SeqCst);
+    assert!(matches!(sessions.check(&p1).unwrap(), Checked::Stands(_)));
+    now.store(START + 100, Ordering::SeqCst);
+    let (p3, _s3) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    assert!(matches!(sessions.check(&p2).unwrap(), Checked::Stands(_)));
+    assert!(matches!(sessions.check(&p3).unwrap(), Checked::Stands(_)));
+    assert_eq!(raw.get(&s1.id).unwrap(), None);
+}
+
+fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
+    factory: &dyn StoreFactory,
+) {
+    let raw = factory.fresh();
+    let table = Arc::new(CountingTable::new(raw.clone()));
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default()
+        .lasts_s(Some(200))
+        .idle_s(Some(100));
+    let sessions = with_clock(table.clone(), limits, &now);
+
+    let (tok_fixed, s_fixed) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    let (_tok_idle, s_idle) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    let (tok_mem, s_mem) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    let (tok_gone, s_gone) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+
+    // Check tok_fixed, tok_mem, tok_gone at +80s without touching.
+    now.store(START + 80, Ordering::SeqCst);
+    assert!(matches!(
+        sessions.check(&tok_fixed).unwrap(),
+        Checked::Stands(_)
+    ));
+    assert!(matches!(
+        sessions.check(&tok_mem).unwrap(),
+        Checked::Stands(_)
+    ));
+    assert!(matches!(
+        sessions.check(&tok_gone).unwrap(),
+        Checked::Stands(_)
+    ));
+
+    // Check tok_fixed again at +120s (still alive).
+    now.store(START + 120, Ordering::SeqCst);
+    assert!(matches!(
+        sessions.check(&tok_fixed).unwrap(),
+        Checked::Stands(_)
+    ));
+
+    // Remove s_gone directly from the underlying table (simulating another process).
+    let gone_record = raw.get(&s_gone.id).unwrap().unwrap();
+    assert!(raw.remove(&s_gone.id).unwrap());
+
+    // sweep() removes only s_idle (1 write), keeps s_fixed and s_mem, and forgets s_gone.
+    let writes_before = table.writes();
+    assert_eq!(sessions.sweep().unwrap(), 1);
+    assert_eq!(table.writes() - writes_before, 1);
+    assert_eq!(raw.get(&s_idle.id).unwrap(), None);
+    assert!(matches!(
+        sessions.check(&tok_fixed).unwrap(),
+        Checked::Stands(_)
+    ));
+    assert!(matches!(
+        sessions.check(&tok_mem).unwrap(),
+        Checked::Stands(_)
+    ));
+
+    // If the old record for s_gone (with seen = START) reappears, the process forgot its
+    // +80s in-memory use, so it is now seen as idle and Gone.
+    raw.put(gone_record).unwrap();
+    assert!(matches!(sessions.check(&tok_gone).unwrap(), Checked::Gone));
+    assert!(raw.remove(&s_gone.id).unwrap());
+
+    // At +180s s_mem is idle; at +200s s_fixed hits until; sweep removes both in one write.
+    now.store(START + 200, Ordering::SeqCst);
+    let writes_before = table.writes();
+    assert_eq!(sessions.sweep().unwrap(), 2);
+    assert_eq!(table.writes() - writes_before, 1);
+    assert_eq!(raw.get(&s_mem.id).unwrap(), None);
+    assert_eq!(raw.get(&s_fixed.id).unwrap(), None);
+
+    // issue() sweeps at most once an hour and ignores a failing sweep.
+    let raw2 = factory.fresh();
+    let table2 = Arc::new(CountingTable::new(raw2.clone()));
+    let now2 = Arc::new(AtomicI64::new(START));
+    let sessions2 = with_clock(
+        table2.clone(),
+        SessionLimits::default()
+            .lasts_s(Some(100))
+            .idle_s(None)
+            .per_person(None),
+        &now2,
+    );
+    let (_t_exp, s_exp) = sessions2
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+
+    // Before 1 hour passes, issue does not sweep expired sessions.
+    now2.store(START + 3599, Ordering::SeqCst);
+    let _ = sessions2
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    assert!(raw2.get(&s_exp.id).unwrap().is_some());
+
+    // After 1 hour passes, a failing sweep does not fail issue.
+    now2.store(START + 3600, Ordering::SeqCst);
+    table2.fail_sweeps.store(true, Ordering::SeqCst);
+    let (tok_ok, _) = sessions2
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    assert!(matches!(
+        sessions2.check(&tok_ok).unwrap(),
+        Checked::Stands(_)
+    ));
+    assert!(raw2.get(&s_exp.id).unwrap().is_some());
+
+    // One hour later with sweep working, expired sessions are swept by issue.
+    table2.fail_sweeps.store(false, Ordering::SeqCst);
+    now2.store(START + 7200, Ordering::SeqCst);
+    let _ = sessions2
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    assert_eq!(raw2.get(&s_exp.id).unwrap(), None);
+}
+
+macro_rules! session_tests {
+    ($make:expr, $($name:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                super::$name(&$make);
+            }
+        )*
+    };
+}
+
+mod memory {
+    session_tests!(
+        super::MemoryFactory,
+        token_verification_and_no_secret_in_table_debug_or_errors,
+        fixed_end_and_idle_time_each_alone_and_both_and_neither,
+        check_and_standing_write_nothing,
+        is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives,
+        host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle,
+        per_person_eviction_programs_apart_off_and_concurrent,
+        every_which_and_end_id,
+        future_times_and_password_within,
+        unavailable_table_is_never_gone_and_person_supports_nul_and_newlines,
+        issue_stores_before_evicting,
+        per_person_removes_expired_and_does_not_count_them,
+        sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue,
+    );
 }
 
 #[cfg(feature = "db")]
@@ -865,10 +1094,21 @@ mod sqlite {
         }
     }
 
-    #[test]
-    fn sessions_suite_over_sqlite_db_table() {
-        run_suite(&DbFactory::new());
-    }
+    session_tests!(
+        DbFactory::new(),
+        token_verification_and_no_secret_in_table_debug_or_errors,
+        fixed_end_and_idle_time_each_alone_and_both_and_neither,
+        check_and_standing_write_nothing,
+        is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives,
+        host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle,
+        per_person_eviction_programs_apart_off_and_concurrent,
+        every_which_and_end_id,
+        future_times_and_password_within,
+        unavailable_table_is_never_gone_and_person_supports_nul_and_newlines,
+        issue_stores_before_evicting,
+        per_person_removes_expired_and_does_not_count_them,
+        sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue,
+    );
 
     #[test]
     fn unreadable_session_and_remove_account_on_sqlite() {

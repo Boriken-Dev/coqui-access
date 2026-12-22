@@ -6,8 +6,9 @@
 //! the person up again and asks the sign-in policy again through [`StandingSession::resume`].
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
@@ -36,6 +37,9 @@ const MIN_TOUCH_INTERVAL_S: i64 = 60;
 /// Interval between touches when `idle_s` is `None`, in seconds (1 hour), so `seen` still
 /// updates for [`Sessions::list`].
 const LIST_TOUCH_INTERVAL_S: i64 = 3_600;
+
+/// Interval between automatic sweeps during [`Sessions::issue`], in seconds (1 hour).
+const SWEEP_INTERVAL_S: i64 = 3_600;
 
 /// Bounds on a [`Sessions`] store. As configuration each key is optional and takes the
 /// default named, or `none` for no bound.
@@ -301,8 +305,9 @@ fn table_error(error: SourceError) -> SessionError {
         SourceError::Unreadable => {
             SessionError::Unavailable("the session record cannot be read".to_owned())
         }
-        SourceError::Unavailable(reason) => SessionError::Unavailable(reason),
-        SourceError::Invalid(reason) => SessionError::Refused(reason),
+        SourceError::Unavailable(reason) | SourceError::Invalid(reason) => {
+            SessionError::Unavailable(reason)
+        }
         other => SessionError::Unavailable(other.to_string()),
     }
 }
@@ -426,8 +431,7 @@ impl StandingSession {
         &self.0.signed_in.marks
     }
 
-    /// When this session will end if unused (Unix seconds), or `None` when neither `lasts_s`
-    /// nor `idle_s` is set.
+    /// When this session will end if unused (Unix seconds).
     pub fn ends(&self) -> Option<i64> {
         self.0.ends
     }
@@ -496,6 +500,7 @@ pub struct Sessions {
     clock: Clock,
     state: Arc<Mutex<HashMap<String, SeenEntry>>>,
     issue_lock: Mutex<()>,
+    last_sweep: AtomicI64,
 }
 
 impl fmt::Debug for Sessions {
@@ -510,15 +515,19 @@ impl fmt::Debug for Sessions {
 impl Sessions {
     /// Opens a session store over `table` with `limits`.
     ///
-    /// Neither `lasts_s: None` nor `idle_s: None` (nor both) is refused.
-    ///
     /// # Errors
     ///
-    /// [`SessionError::Refused`] when `per_person` is `Some(0)`.
+    /// [`SessionError::Refused`] when both `lasts_s` and `idle_s` are `None` (a session must
+    /// end some day), or when `per_person` is `Some(0)`.
     pub fn new(
         table: Arc<dyn Table<SessionRecord>>,
         limits: SessionLimits,
     ) -> Result<Self, SessionError> {
+        if limits.lasts_s.is_none() && limits.idle_s.is_none() {
+            return Err(SessionError::Refused(
+                "either lasts_s or idle_s must be set".to_owned(),
+            ));
+        }
         if limits.per_person == Some(0) {
             return Err(SessionError::Refused(
                 "per_person must be at least 1".to_owned(),
@@ -530,6 +539,7 @@ impl Sessions {
             clock: Arc::new(unix_now),
             state: Arc::new(Mutex::new(HashMap::new())),
             issue_lock: Mutex::new(()),
+            last_sweep: AtomicI64::new(i64::MIN),
         })
     }
 
@@ -538,6 +548,14 @@ impl Sessions {
     pub fn clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
         self
+    }
+
+    fn turn(last: &AtomicI64, now: i64, every: i64) -> bool {
+        let was = last.load(Ordering::SeqCst);
+        (was == i64::MIN || now.saturating_sub(was) >= every)
+            && last
+                .compare_exchange(was, now, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
     }
 
     /// Issues a new session for `who`, returning `(token, session)` where `token` is given out
@@ -552,6 +570,9 @@ impl Sessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let now = (self.clock)();
+        if Self::turn(&self.last_sweep, now, SWEEP_INTERVAL_S) {
+            let _ = self.sweep_at(now);
+        }
         let id = secret::identifier().map_err(SessionError::Unavailable)?;
         let secret = secret::generate("").map_err(SessionError::Unavailable)?;
         let secret_hash = secret::hash(&secret, Some(SECRET_DOMAIN));
@@ -569,45 +590,13 @@ impl Sessions {
             until,
         };
 
-        if let Some(limit) = self.limits.per_person {
-            let max = usize::try_from(limit).unwrap_or(usize::MAX);
-            let existing = self
-                .table
-                .of_account(&record.signed_in.person)
-                .map_err(table_error)?;
-            let mut same_kind: Vec<(i64, i64, String)> = {
-                let map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                existing
-                    .into_iter()
-                    .filter(|held| held.signed_in.program == record.signed_in.program)
-                    .map(|held| {
-                        let effective_seen = map
-                            .get(&held.id)
-                            .map_or(held.seen, |entry| entry.last_used.max(held.seen));
-                        (effective_seen, held.issued, held.id)
-                    })
-                    .collect()
-            };
-            if same_kind.len() >= max {
-                same_kind.sort();
-                let evict = same_kind.len() - max + 1;
-                let mut evicted = Vec::with_capacity(evict);
-                for (_, _, victim_id) in same_kind.into_iter().take(evict) {
-                    let _ = self.table.remove(&victim_id).map_err(table_error)?;
-                    evicted.push(victim_id);
-                }
-                let mut map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                for victim_id in evicted {
-                    map.remove(&victim_id);
-                }
-            }
-        }
-
+        // Store the new session before removing older ones so a write failure costs nobody a
+        // live session.
         self.table.put_new(record.clone()).map_err(table_error)?;
         {
             let mut map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             map.insert(
-                id,
+                id.clone(),
                 SeenEntry {
                     person: record.signed_in.person.clone(),
                     last_used: now,
@@ -616,6 +605,48 @@ impl Sessions {
                 },
             );
         }
+
+        if let Some(limit) = self.limits.per_person {
+            let max = usize::try_from(limit).unwrap_or(usize::MAX);
+            let existing = self
+                .table
+                .of_account(&record.signed_in.person)
+                .map_err(table_error)?;
+            let mut to_remove = Vec::new();
+            let mut same_kind: Vec<(i64, i64, String)> = Vec::new();
+            {
+                let map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                for held in existing {
+                    if held.id == id {
+                        continue;
+                    }
+                    let mem_used = map.get(&held.id).map(|entry| entry.last_used);
+                    if !record_alive_with(&held, now, mem_used, self.limits.idle_s) {
+                        to_remove.push(held.id);
+                        continue;
+                    }
+                    if held.signed_in.program == record.signed_in.program {
+                        let effective_seen = mem_used.map_or(held.seen, |used| used.max(held.seen));
+                        same_kind.push((effective_seen, held.issued, held.id));
+                    }
+                }
+            }
+            if same_kind.len() + 1 > max {
+                same_kind.sort();
+                let evict = same_kind.len() + 1 - max;
+                for (_, _, victim_id) in same_kind.into_iter().take(evict) {
+                    to_remove.push(victim_id);
+                }
+            }
+            for victim_id in to_remove {
+                let _ = self.table.remove(&victim_id).map_err(table_error)?;
+                self.state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&victim_id);
+            }
+        }
+
         Ok((token, record.into_session(now)))
     }
 
@@ -657,7 +688,13 @@ impl Sessions {
 
     fn evaluate(&self, record: SessionRecord) -> Checked {
         let now = (self.clock)();
-        if !self.record_alive(&record, now, true) {
+        let mem_used = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&record.id)
+            .map(|entry| entry.last_used);
+        if !record_alive_with(&record, now, mem_used, self.limits.idle_s) {
             self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -689,36 +726,6 @@ impl Sessions {
         })))
     }
 
-    fn record_alive(&self, record: &SessionRecord, now: i64, check_mem: bool) -> bool {
-        if record.issued > now.saturating_add(CLOCK_SKEW_S)
-            || record.seen > now.saturating_add(CLOCK_SKEW_S)
-        {
-            return false;
-        }
-        if let Some(until) = record.until
-            && now >= until
-        {
-            return false;
-        }
-        if let Some(idle_s) = self.limits.idle_s {
-            let idle_s = i64::try_from(idle_s).unwrap_or(i64::MAX);
-            let mem_used = if check_mem {
-                self.state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&record.id)
-                    .map(|entry| entry.last_used)
-            } else {
-                None
-            };
-            let last_used = mem_used.map_or(record.seen, |used| used.max(record.seen));
-            if now.saturating_sub(last_used) >= idle_s {
-                return false;
-            }
-        }
-        true
-    }
-
     fn ends_at(&self, until: Option<i64>, last_used: i64) -> Option<i64> {
         let idle_end = self
             .limits
@@ -743,13 +750,21 @@ impl Sessions {
             return Ok(());
         }
         let now = (self.clock)();
+        let mem_used = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .map(|entry| entry.last_used);
         let mut alive = false;
         self.table
             .update_one(id, &mut |current| {
                 let Some(record) = current else {
                     return Ok(None);
                 };
-                if record.signed_in.person != person || !self.record_alive(record, now, true) {
+                if record.signed_in.person != person
+                    || !record_alive_with(record, now, mem_used, self.limits.idle_s)
+                {
                     return Ok(None);
                 }
                 alive = true;
@@ -778,6 +793,55 @@ impl Sessions {
             map.remove(id);
         }
         Ok(())
+    }
+
+    /// Removes records past their fixed end or idle time from the table in one write, forgets
+    /// them in this process, and forgets what this process holds of sessions no longer in the
+    /// table.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Unavailable`] when the table cannot be read or written; the in-process
+    /// state is unchanged on failure.
+    pub fn sweep(&self) -> Result<usize, SessionError> {
+        self.sweep_at((self.clock)())
+    }
+
+    fn sweep_at(&self, now: i64) -> Result<usize, SessionError> {
+        // Snapshot before calling the table so we never hold `self.state` across a table write,
+        // and so entries added concurrently after this point are not dropped.
+        let known_before: HashMap<String, i64> = {
+            let map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            map.iter()
+                .map(|(id, entry)| (id.clone(), entry.last_used))
+                .collect()
+        };
+        let mut swept = Vec::new();
+        let mut kept = HashSet::new();
+        let removed = self
+            .table
+            .remove_where(&mut |record| {
+                let mem_used = known_before.get(&record.id).copied();
+                if record_alive_with(record, now, mem_used, self.limits.idle_s) {
+                    kept.insert(record.id.clone());
+                    false
+                } else {
+                    swept.push(record.id.clone());
+                    true
+                }
+            })
+            .map_err(table_error)?;
+
+        let mut map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for id in swept {
+            map.remove(&id);
+        }
+        for id in known_before.keys() {
+            if !kept.contains(id) {
+                map.remove(id);
+            }
+        }
+        Ok(removed)
     }
 
     /// Lists standing sessions for `person`; unreadable records are omitted.
@@ -896,6 +960,32 @@ impl Sessions {
         }
         Ok(removed)
     }
+}
+
+fn record_alive_with(
+    record: &SessionRecord,
+    now: i64,
+    mem_used: Option<i64>,
+    idle_s: Option<u64>,
+) -> bool {
+    if record.issued > now.saturating_add(CLOCK_SKEW_S)
+        || record.seen > now.saturating_add(CLOCK_SKEW_S)
+    {
+        return false;
+    }
+    if let Some(until) = record.until
+        && now >= until
+    {
+        return false;
+    }
+    if let Some(idle_s) = idle_s {
+        let idle_s = i64::try_from(idle_s).unwrap_or(i64::MAX);
+        let last_used = mem_used.map_or(record.seen, |used| used.max(record.seen));
+        if now.saturating_sub(last_used) >= idle_s {
+            return false;
+        }
+    }
+    true
 }
 
 fn parse_token(token: &str) -> Option<(&str, &str)> {
