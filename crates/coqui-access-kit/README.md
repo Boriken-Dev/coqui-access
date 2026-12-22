@@ -17,7 +17,9 @@ the caller hands it.
   code; a file with a codec, a SQL database or an HTTP API are tables the caller implements.
   `Reloading` caches the latest snapshot and follows `changes_since`.
   `put_new` adds only a key nobody holds; a table that reads record by record lists the records it
-  cannot read in `Snapshot::unreadable` and never writes over them.
+  cannot read in `Snapshot::unreadable` and never writes over them. Such a record is never "no such
+  account": `Reloading::read` hands it over with the records (`Records`), and asking by key or by
+  anything else where it may be the one answers `SourceError::Unreadable`, "could not find out".
 - **Sealed secrets** - `Sealer` seals a record's secret fields with AES-256-GCM for their place
   (kind, key, part), under keys of at least 32 bytes that can be changed: the first seals, every one opens.
 - **Sign-in throttle** - `Throttle` says whether a sign-in may be tried before any directory is asked: by

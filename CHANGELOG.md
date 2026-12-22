@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A record that cannot be read is never "no such account".** A table that reads record by record lists what it cannot read or
+  open in `Snapshot::unreadable`; replace a sealing key without the old one and every sealed record is such. The key, password,
+  mtls, totp and passkey providers now fail closed on it: `accounts()` lists it under its key with the new
+  `AccountInfo::unreadable: Some(true)` (left out when absent; `AccountInfo::unreadable_at`, `is_unreadable`), which a host treats
+  as enrolled and refused; every answer about that account (sign-in, lookup by name, a TOTP code, enrolment, confirmation, a passkey
+  challenge, an edit, removing one passkey or pin) is `GUATIAO_ERR_INTERNAL`, never `Unknown`, `Invalid`, not found or `None`; a
+  lookup by id, email, certificate or passkey handle that finds nobody while some record cannot be read is too, and so is a
+  certificate or a usernameless passkey that matches nobody read. An API key that matches nothing stays `Unknown`. `remove`, and a
+  TOTP or passkey `reset`, still work on it. `TablePins` answers "could not find out" for a person one of whose pins cannot be
+  read. `TotpRecord`, `PendingTotp`, `PasskeyAccount`, `PendingRegistration` and `Ceremony` implement `Sealable`. In the kit:
+  `SourceError::Unreadable` (internal through `reading` and `writing`; `DbTable` answers it where it answered `Invalid`), and
+  `Records`, the view `Reloading::read` and `put_with` now hand over, whose `key` and `find` answer `Unreadable` where an unreadable
+  record may be the one asked for.
+
 - **`coqui_access_kit::throttle`: how often a sign-in may be tried.** `Throttle::begin(origin, subject)` is asked before any account
   or directory and counts the try as a failure in the step that checks the limits, so tries made at once never pass together;
   `succeeded` and `not_judged` take it back. `ThrottleLimits` (all defaults a caller changes): `per_account` 5 and `per_address` 10 a
@@ -125,6 +139,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per challenge the flood left.
 
 ### Changed
+
+- **`Reloading::read` and `put_with` take a closure over `Records`, not `&[T]`, and `read`'s closure returns a `Result`.** Ask
+  by key with `records.key(k)?`, by anything else with `records.find(..)?`, or walk `records.readable()` having decided what
+  `records.unreadable()` means. The default `Table::get` answers `SourceError::Unreadable` for a key the snapshot lists so.
 
 - **Wording and pins.** The documentation and doc comments describe a setting that differs from its default as a fact (what it changes), not as a judgement; no setting, default or refusal changed (`allow_cleartext_password` is still off by default, and a password over plain `ldap://` to another machine is still refused unless it is on). Built against guatiao b45fd713, coqui-builder fe34266e, coqui-peer b3129d74, coqui-peer-tls f0a039db and coqui-net-acl 5dde160a.
 - **The one-time code builder keeps only the digits range.** `skew`, `period` and `recovery_codes` have defaults and no

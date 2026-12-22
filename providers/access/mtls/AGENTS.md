@@ -116,6 +116,21 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
   refused. Putting a fingerprint removes it from the waiting list. A read-only peer table answers
   `GUATIAO_ERR_UNSUPPORTED`; a refused pin change is `GUATIAO_ERR_BAD_VALUE`.
 
+## A record that cannot be read
+
+A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
+no longer given, say). The provider never answers "no such account" for it:
+
+- `accounts()` lists it under its key (the peer's name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` empty.
+  A host treats it as enrolled and refused.
+- `authenticate` of a certificate (or key) that no readable peer pins, while the table holds one it cannot read, is
+  `GUATIAO_ERR_INTERNAL`: that peer may pin it, disabled, so neither the CA nor the waiting list answers. With no certificate it
+  is `Unknown` as before.
+- `lookup` by `name` of it, and by `id`, `email` or `certificate` finding nobody while the table holds one, are
+  `GUATIAO_ERR_INTERNAL`, never `None`; so are `put` of that name (a pin added or `remove:`d, `disabled`, `groups`) and the
+  `PinSource` check of that person.
+- `remove` of that name takes it: an administrator's way out.
+
 ## Gotchas
 
 - The CA check reads `ca_file` on every CA-trusted attempt.

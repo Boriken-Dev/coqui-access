@@ -268,14 +268,15 @@ impl Authenticator for Keys {
         let found = self
             .keys
             .read(|records| {
-                // Every record is checked, none stopping the others.
+                // Every record is checked, none stopping the others. A key that matches none
+                // read stays `Unknown` though some cannot be read: it lets nobody in.
                 let mut found = None;
-                for record in records {
+                for record in records.readable() {
                     if verify_key(&record.hash, presented.as_bytes()) {
                         found = Some(record.clone());
                     }
                 }
-                found
+                Ok(found)
             })
             .map_err(|reason| reason.reading("key table"))?;
         Ok(match found {
@@ -301,25 +302,23 @@ impl Directory for Keys {
     fn lookup(&self, lookup: Lookup) -> Result<Option<Person>, ProviderError> {
         self.keys
             .read(|records| {
-                records
-                    .iter()
-                    .find(|record| {
-                        record.taken()
-                            && match lookup.by.as_str() {
-                                "id" => record.id == lookup.value,
-                                "name" => record.name == lookup.value,
-                                "email" => record.email.as_deref() == Some(&lookup.value),
-                                _ => false,
-                            }
-                    })
-                    .map(|record| Person {
-                        id: record.id.clone(),
-                        name: record.name.clone(),
-                        display_name: None,
-                        email: record.email.clone(),
-                        groups: record.groups.clone(),
-                        attributes: Default::default(),
-                    })
+                // A record that cannot be read may be the one asked for: never `None` then.
+                let found = match lookup.by.as_str() {
+                    "name" => records.key(&lookup.value)?.filter(|record| record.taken()),
+                    "id" => records.find(|record| record.taken() && record.id == lookup.value)?,
+                    "email" => records.find(|record| {
+                        record.taken() && record.email.as_deref() == Some(&lookup.value)
+                    })?,
+                    _ => None,
+                };
+                Ok(found.map(|record| Person {
+                    id: record.id.clone(),
+                    name: record.name.clone(),
+                    display_name: None,
+                    email: record.email.clone(),
+                    groups: record.groups.clone(),
+                    attributes: Default::default(),
+                }))
             })
             .map_err(|reason| reason.reading("key table"))
     }
@@ -329,7 +328,9 @@ impl Accounts for Keys {
     fn accounts(&self) -> Result<Vec<AccountInfo>, ProviderError> {
         self.keys
             .read(|records| {
-                records
+                // An account that cannot be read is listed too, enrolled and refused.
+                Ok(records
+                    .readable()
                     .iter()
                     .map(|record| AccountInfo {
                         id: record.id.clone(),
@@ -340,7 +341,8 @@ impl Accounts for Keys {
                         expires_unix: record.expires_unix,
                         ..AccountInfo::default()
                     })
-                    .collect()
+                    .chain(records.unreadable().iter().map(AccountInfo::unreadable_at))
+                    .collect())
             })
             .map_err(|reason| reason.reading("key table"))
     }
@@ -365,7 +367,7 @@ impl Accounts for Keys {
             && account.expires_unix.is_none();
         self.keys
             .put_with(|records| {
-                let existing = records.iter().find(|record| record.name == account.name);
+                let existing = records.key(&account.name)?;
                 check_intent(account.intent, existing.is_some())?;
                 let mut record = match existing {
                     Some(record) => record.clone(),

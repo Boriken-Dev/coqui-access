@@ -57,6 +57,18 @@ impl Accounts for Keys { /* accounts, put, remove */ }
   it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's
   lock (`check_intent`), so two creates of one name make one account.
 
+## A record that cannot be read
+
+A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
+no longer given, say). The provider never answers "no such account" for it:
+
+- `accounts()` lists it under its key (the name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` empty, nothing
+  else. A host treats it as enrolled and refused.
+- `lookup` by `name` of that name, and by `id` or `email` finding nobody while the table holds one, are `GUATIAO_ERR_INTERNAL`
+  (could not find out), never `None`. `put` of that name (any change, any intent) is `GUATIAO_ERR_INTERNAL`.
+- `authenticate` of a key that matches no record read stays `Unknown`: it lets nobody in.
+- `remove` of that name takes it: an administrator's way out.
+
 ## Errors
 
 A table that cannot be read at call time is `GUATIAO_ERR_INTERNAL`; a refused change is

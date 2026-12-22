@@ -259,7 +259,7 @@ impl Authenticator for PasswordAccounts {
         };
         let account = self
             .accounts
-            .read(|records| records.iter().find(|account| account.name == name).cloned())
+            .read(|records| Ok(records.key(&name)?.cloned()))
             .map_err(|reason| reason.reading("account table"))?;
         let verified = self.hasher.verify(
             account
@@ -290,25 +290,27 @@ impl Directory for PasswordAccounts {
     fn lookup(&self, lookup: Lookup) -> Result<Option<Person>, ProviderError> {
         self.accounts
             .read(|records| {
-                records
-                    .iter()
-                    .find(|account| {
-                        !account.disabled
-                            && match lookup.by.as_str() {
-                                "id" => account.id == lookup.value,
-                                "name" => account.name == lookup.value,
-                                "email" => account.email.as_deref() == Some(&lookup.value),
-                                _ => false,
-                            }
-                    })
-                    .map(|account| Person {
-                        id: account.id.clone(),
-                        name: account.name.clone(),
-                        display_name: account.display_name.clone(),
-                        email: account.email.clone(),
-                        groups: account.groups.clone(),
-                        attributes: Default::default(),
-                    })
+                // A record that cannot be read may be the one asked for: never `None` then.
+                let found = match lookup.by.as_str() {
+                    "name" => records
+                        .key(&lookup.value)?
+                        .filter(|account| !account.disabled),
+                    "id" => {
+                        records.find(|account| !account.disabled && account.id == lookup.value)?
+                    }
+                    "email" => records.find(|account| {
+                        !account.disabled && account.email.as_deref() == Some(&lookup.value)
+                    })?,
+                    _ => None,
+                };
+                Ok(found.map(|account| Person {
+                    id: account.id.clone(),
+                    name: account.name.clone(),
+                    display_name: account.display_name.clone(),
+                    email: account.email.clone(),
+                    groups: account.groups.clone(),
+                    attributes: Default::default(),
+                }))
             })
             .map_err(|reason| reason.reading("account table"))
     }
@@ -318,7 +320,9 @@ impl Accounts for PasswordAccounts {
     fn accounts(&self) -> Result<Vec<AccountInfo>, ProviderError> {
         self.accounts
             .read(|records| {
-                records
+                // An account that cannot be read is listed too, enrolled and refused.
+                Ok(records
+                    .readable()
                     .iter()
                     .map(|account| AccountInfo {
                         id: account.id.clone(),
@@ -329,7 +333,8 @@ impl Accounts for PasswordAccounts {
                         expires_unix: None,
                         ..AccountInfo::default()
                     })
-                    .collect()
+                    .chain(records.unreadable().iter().map(AccountInfo::unreadable_at))
+                    .collect())
             })
             .map_err(|reason| reason.reading("account table"))
     }
@@ -356,7 +361,7 @@ impl Accounts for PasswordAccounts {
             .map_err(|reason| ProviderError::bad_value(&reason))?;
         self.accounts
             .put_with(|records| {
-                let existing = records.iter().find(|entry| entry.name == account.name);
+                let existing = records.key(&account.name)?;
                 check_intent(account.intent, existing.is_some())?;
                 let mut entry = match existing {
                     Some(entry) => entry.clone(),

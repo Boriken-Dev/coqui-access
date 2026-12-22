@@ -249,6 +249,27 @@ fn each_sign_in_model_round_trips_with_every_field_set() {
     assert_eq!(map.get("intent"), Some(&Value::from("create")));
 }
 
+/// An account that cannot be read says so, and one that can says nothing: an old host reads
+/// both.
+#[test]
+fn an_unreadable_account_says_so_and_a_read_one_writes_nothing() {
+    let read = AccountInfo {
+        id: "a".to_owned(),
+        name: "alice".to_owned(),
+        ..AccountInfo::default()
+    };
+    let map = Map::try_from(read.to_value().unwrap()).unwrap();
+    assert_eq!(map.get("unreadable"), None, "left out when absent");
+    assert!(!read.is_unreadable());
+    let lost = AccountInfo::unreadable_at("bob");
+    assert!(lost.is_unreadable());
+    assert_eq!((lost.name.as_str(), lost.id.as_str()), ("bob", ""));
+    let value = lost.to_value().unwrap();
+    assert_eq!(AccountInfo::from_value(&value).unwrap(), lost);
+    let map = Map::try_from(value).unwrap();
+    assert_eq!(map.get("unreadable"), Some(&Value::from(true)));
+}
+
 /// `taken` is told apart from every other refusal, as `busy` is.
 #[test]
 fn a_taken_name_is_its_own_refusal() {

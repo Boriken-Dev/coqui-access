@@ -355,6 +355,35 @@ pub struct AccountInfo {
     /// The credentials of an account that holds several (passkeys); `None` for a provider whose
     /// accounts hold one.
     pub credentials: Option<Vec<CredentialInfo>>,
+    /// `Some(true)` for an account the provider holds and cannot read (its record sealed under
+    /// a key no longer given, say): `name` is the key its record is kept under (the account's
+    /// name, for the providers that keep accounts by name; a one-time code provider's is the
+    /// `Person::id`, and `id` is it too), `id` is empty otherwise, and nothing else is known.
+    /// Absent for an account that was read, and then not written.
+    ///
+    /// A host treats such an account as **enrolled, and refused**: it holds a factor (do not
+    /// skip the step it is for, nor let anyone set up a new one in its place), and it cannot
+    /// sign in (the provider answers every try at it as "could not find out"). An
+    /// administrator gets out of it by removing the account (or, where the provider has one,
+    /// by a reset), or by giving the key back.
+    pub unreadable: Option<bool>,
+}
+
+impl AccountInfo {
+    /// An account the provider holds under `key` and cannot read: see
+    /// [`unreadable`](AccountInfo::unreadable).
+    pub fn unreadable_at(key: impl Into<String>) -> Self {
+        Self {
+            name: key.into(),
+            unreadable: Some(true),
+            ..Self::default()
+        }
+    }
+
+    /// Whether it is an account the provider cannot read.
+    pub fn is_unreadable(&self) -> bool {
+        self.unreadable == Some(true)
+    }
 }
 
 /// An account to make, or what to change of one there is. A field not said is left as it

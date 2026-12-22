@@ -596,11 +596,18 @@ impl Authenticator for MtlsAccounts {
                 .peers
                 .read(|records| {
                     // The certificate itself outranks its key, should two accounts pin them.
-                    by_fingerprint
+                    let found = by_fingerprint
                         .iter()
                         .chain(&by_key)
-                        .find_map(|pin| records.iter().find(|peer| peer.holds(pin)))
-                        .map(|peer| (peer.id.clone(), peer.disabled))
+                        .find_map(|pin| records.readable().iter().find(|peer| peer.holds(pin)))
+                        .map(|peer| (peer.id.clone(), peer.disabled));
+                    // A peer that cannot be read may pin it (and be disabled): neither a CA
+                    // nor the waiting list may answer for it then.
+                    let presented = by_fingerprint.is_some() || by_key.is_some();
+                    if found.is_none() && presented && !records.unreadable().is_empty() {
+                        return Err(SourceError::Unreadable);
+                    }
+                    Ok(found)
                 })
                 .map_err(|reason| reason.reading("peer table"))?;
             match found {
@@ -652,28 +659,27 @@ impl Directory for MtlsAccounts {
         };
         self.peers
             .read(|records| {
-                records
-                    .iter()
-                    .find(|peer| {
-                        !peer.disabled
-                            && match lookup.by.as_str() {
-                                "id" => peer.id == lookup.value,
-                                "name" => peer.name == lookup.value,
-                                "certificate" => {
-                                    by_certificate.as_ref().is_some_and(|own| peer.holds(own))
-                                }
-                                "email" => peer.email.as_deref() == Some(&lookup.value),
-                                _ => false,
-                            }
-                    })
-                    .map(|peer| Person {
-                        id: peer.id.clone(),
-                        name: peer.name.clone(),
-                        display_name: None,
-                        email: peer.email.clone(),
-                        groups: peer.groups.clone(),
-                        attributes: Default::default(),
-                    })
+                // A record that cannot be read may be the one asked for: never `None` then.
+                let found = match lookup.by.as_str() {
+                    "name" => records.key(&lookup.value)?.filter(|peer| !peer.disabled),
+                    "id" => records.find(|peer| !peer.disabled && peer.id == lookup.value)?,
+                    "certificate" => match &by_certificate {
+                        Some(own) => records.find(|peer| !peer.disabled && peer.holds(own))?,
+                        None => None,
+                    },
+                    "email" => records.find(|peer| {
+                        !peer.disabled && peer.email.as_deref() == Some(&lookup.value)
+                    })?,
+                    _ => None,
+                };
+                Ok(found.map(|peer| Person {
+                    id: peer.id.clone(),
+                    name: peer.name.clone(),
+                    display_name: None,
+                    email: peer.email.clone(),
+                    groups: peer.groups.clone(),
+                    attributes: Default::default(),
+                }))
             })
             .map_err(|reason| reason.reading("peer table"))
     }
@@ -683,7 +689,9 @@ impl Accounts for MtlsAccounts {
     fn accounts(&self) -> Result<Vec<AccountInfo>, ProviderError> {
         self.peers
             .read(|records| {
-                records
+                // A peer that cannot be read is listed too, enrolled and refused.
+                Ok(records
+                    .readable()
                     .iter()
                     .map(|peer| AccountInfo {
                         id: peer.id.clone(),
@@ -694,7 +702,8 @@ impl Accounts for MtlsAccounts {
                         expires_unix: None,
                         ..AccountInfo::default()
                     })
-                    .collect()
+                    .chain(records.unreadable().iter().map(AccountInfo::unreadable_at))
+                    .collect())
             })
             .map_err(|reason| reason.reading("peer table"))
     }
@@ -732,13 +741,14 @@ impl Accounts for MtlsAccounts {
         let accepted = self
             .peers
             .put_with(|records| {
-                let held = records.iter().any(|peer| peer.name == account.name);
+                let held = records.key(&account.name)?.is_some();
                 check_intent(account.intent, held)?;
                 if let Some(Change::Add(pin)) = &change {
                     let normal = pin
                         .normal()
                         .ok_or_else(|| SourceError::invalid("that is not a certificate pin"))?;
                     if records
+                        .readable()
                         .iter()
                         .any(|peer| peer.holds(&normal) && peer.name != account.name)
                     {
@@ -747,10 +757,7 @@ impl Accounts for MtlsAccounts {
                         ));
                     }
                 }
-                let mut peer = match (
-                    records.iter().find(|peer| peer.name == account.name),
-                    &change,
-                ) {
+                let mut peer = match (records.key(&account.name)?, &change) {
                     (Some(peer), _) => peer.clone(),
                     (None, Some(Change::Add(_))) => PeerRecord {
                         id: secret::identifier().map_err(SourceError::unavailable)?,
@@ -780,6 +787,7 @@ impl Accounts for MtlsAccounts {
                     peer.disabled = disabled;
                 }
                 let accepted = records
+                    .readable()
                     .iter()
                     .filter(|other| other.name != peer.name)
                     .chain(std::iter::once(&peer))
@@ -854,11 +862,10 @@ impl coqui_access_kit::pins::PinSource for MtlsAccounts {
         let held = self
             .peers
             .read(|records| {
-                records.iter().any(|peer| {
-                    peer.name == person.name
-                        && !peer.disabled
-                        && wanted.iter().any(|pin| peer.holds(pin))
-                })
+                // The person's own record: one that cannot be read is "could not find out".
+                Ok(records
+                    .key(&person.name)?
+                    .is_some_and(|peer| !peer.disabled && wanted.iter().any(|pin| peer.holds(pin))))
             })
             .map_err(|reason| reason.reading("peer table"))?;
         Ok(if held {

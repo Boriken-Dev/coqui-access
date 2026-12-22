@@ -576,6 +576,8 @@ version = "0.1.0"
 dependencies = [
  "coqui-access",
  "coqui-access-kit",
+ "coqui-db",
+ "tempfile",
 ]
 
 [[package]]
@@ -654,6 +656,7 @@ dependencies = [
  "coqui-access-claims",
  "coqui-access-kit",
  "coqui-builder",
+ "coqui-db",
  "coqui-peer",
  "coqui-peer-tls",
  "rcgen",
@@ -712,6 +715,7 @@ dependencies = [
  "coqui-access",
  "coqui-access-kit",
  "coqui-builder",
+ "coqui-db",
  "coqui-peer",
  "data-encoding",
  "guatiao-serde",
@@ -764,6 +768,8 @@ version = "0.1.0"
 dependencies = [
  "coqui-access",
  "coqui-access-kit",
+ "coqui-db",
+ "tempfile",
 ]
 
 [[package]]
@@ -811,12 +817,20 @@ name = "coqui-access-signin"
 version = "0.1.0"
 dependencies = [
  "coqui-access",
+ "coqui-access-kit",
+ "coqui-access-password",
  "coqui-access-signin",
+ "coqui-access-totp",
  "coqui-builder",
+ "coqui-db",
  "coqui-net-acl",
+ "data-encoding",
  "guatiao-builder",
  "guatiao-serde",
+ "hmac 0.13.0",
  "serde_json",
+ "sha1 0.11.0",
+ "tempfile",
 ]
 
 [[package]]
@@ -857,6 +871,7 @@ dependencies = [
  "coqui-access",
  "coqui-access-kit",
  "coqui-builder",
+ "coqui-db",
  "data-encoding",
  "getrandom 0.4.3",
  "hmac 0.13.0",
@@ -864,6 +879,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.1",
  "subtle",
+ "tempfile",
 ]
 
 [[package]]

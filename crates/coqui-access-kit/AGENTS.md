@@ -190,6 +190,8 @@ pub struct AuthorizedFile;   // AuthorizedFile::new(path_template) -> Result<Sel
   the thread stays stuck until the file system answers; one read waits per account (a hung home stops that account only), at most `max_waiting` (8) in all per
   reader, before further reads are refused unseen; the place is given back by a drop guard, even on a panic. A directory above the file swapped by its owner
   between the walk and the open is the gap no portable call closes.
+- `TablePins` answers `Err` (could not find out), never `Absent`, for a person who holds none of the pins read while a pin
+  of theirs cannot be read (its key, the name, a newline and the pin, names them). Another person's unreadable pin is nothing to it.
 - `MtlsAccounts` implements `PinSource` over its own records (`coqui-access-mtls`).
 
 ## Record limits (`coqui_access_kit::record`; `RecordLimits` re-exported at the root)
@@ -239,7 +241,8 @@ impl<T: Accounts + ?Sized> Accounts for Cached<T>;      // delegates; put/remove
 ```
 
 - A found person and a grant are kept `ttl`; "not found" (`None`) and a denial
-  `negative_ttl`; errors never. At most `max_entries` of each kind. Not an `Authenticator`:
+  `negative_ttl`; errors never. A record the provider cannot read is an error there, so it is never kept as
+  "not found"; `accounts` is not cached and lists it as the provider does. At most `max_entries` of each kind. Not an `Authenticator`:
   a credential is always checked at the source.
 - Revocation window: after a change at the source, a removed account or a withdrawn
   permission can still pass a cached lookup or decision for up to `ttl`, and a new one can be
@@ -309,17 +312,25 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String>;
 ## Tables (`coqui_access_kit::table`)
 
 ```rust
-pub enum SourceError { ReadOnly, Invalid(String), Unavailable(String), Taken, Missing }   // non_exhaustive, Error
+pub enum SourceError { ReadOnly, Invalid(String), Unavailable(String), Taken, Missing, Unreadable }   // non_exhaustive, Error
 impl SourceError {
     pub fn invalid(reason: impl Into<String>) -> Self; pub fn unavailable(reason: impl Into<String>) -> Self;
     pub fn reading(&self, table: &str) -> ProviderError;   // always GUATIAO_ERR_INTERNAL, "<table>: <reason>"
     pub fn writing(&self, table: &str) -> ProviderError;   // ReadOnly UNSUPPORTED, Invalid BAD_VALUE, Taken error::taken(),
-                                                           // Missing NOT_FOUND, else INTERNAL
+                                                           // Missing NOT_FOUND, else (Unreadable too) INTERNAL
 }
 pub struct Revision;                    // Copy, Eq, Ord, Default; Revision::new(u64), .get()
 pub trait Keyed { fn key(&self) -> Cow<'_, str>;    // borrowed when held as text, owned when written from a value
                  fn account(&self) -> Option<Cow<'_, str>>; }   // whose it is; default Some(key), None for nobody's
 pub struct Snapshot<T> { pub revision: Revision, pub records: Vec<T>, pub unreadable: Vec<String> }   // non_exhaustive; Snapshot::new (none unreadable)
+pub struct Records<'a, T>;              // Copy, Debug: what one read sees
+impl<'a, T: Keyed> Records<'a, T> {
+    pub fn new(readable: &'a [T], unreadable: &'a [String]) -> Self;
+    pub fn readable(&self) -> &'a [T];                    // the records read: finding nothing here is not nobody
+    pub fn unreadable(&self) -> &'a [String];             // the keys of those held and not read
+    pub fn key(&self, key: &str) -> Result<Option<&'a T>, SourceError>;   // Unreadable when that key is
+    pub fn find(&self, which: impl FnMut(&T) -> bool) -> Result<Option<&'a T>, SourceError>;   // none read is it and some unread: Unreadable
+}
 pub trait Table<T>: Send + Sync {
     fn load(&self) -> Result<Snapshot<T>, SourceError>;
     fn changes_since(&self, since: Revision) -> Result<Option<Snapshot<T>>, SourceError>;  // default: load + compare
@@ -338,11 +349,12 @@ impl<T> MemoryTable<T> { pub fn new() -> Self; pub fn from_records(impl IntoIter
 pub struct Reloading<T>;                // Debug
 impl<T: Keyed + Clone> Reloading<T> {
     pub fn new(table: Arc<dyn Table<T>>, validate: impl Fn(&[T]) -> Result<(), SourceError> + Send + Sync + 'static) -> Result<Self, SourceError>;
-    pub fn read<R>(&self, read: impl FnOnce(&[T]) -> R) -> Result<R, SourceError>;
-    pub fn put_with<R>(&self, make: impl FnOnce(&[T]) -> Result<(T, R), SourceError>) -> Result<R, SourceError>;
-        // `make` runs against the records the table read for this update (through `Table::update`)
+    pub fn read<R>(&self, read: impl FnOnce(Records<'_, T>) -> Result<R, SourceError>) -> Result<R, SourceError>;
+    pub fn put_with<R>(&self, make: impl FnOnce(Records<'_, T>) -> Result<(T, R), SourceError>) -> Result<R, SourceError>;
+        // `make` runs against the records the table read for this update (through `Table::update`),
+        // with the keys the snapshot, refreshed first, could not read
     pub fn get(&self, key: &str) -> Result<Option<T>, SourceError>;
-        // straight from the table, only that record validated: a bad record is an error for its key alone
+        // straight from the table, only that record validated: a bad record is an error for its key alone; Unreadable, never None, for one held unread
     pub fn update_one<R>(&self, key: &str, make: impl FnOnce(Option<&T>) -> Result<(Option<T>, R), SourceError>) -> Result<R, SourceError>;
         // as put_with for one record; the result must keep `key`
     pub fn remove(&self, key: &str) -> Result<bool, SourceError>;
@@ -368,9 +380,17 @@ pub fn unix_now() -> i64;                                    // whole seconds si
 - `put_new` adds a record whose key nobody holds: `Taken` when one does, a record the table cannot read
   included, and nothing is written. The default runs through `update_one`, so it is as atomic as that.
 - **Unreadable records.** A table that reads record by record (a database) lists in `Snapshot::unreadable` the keys
-  of records it holds and cannot read or open, and leaves them out of `records`: `get` of such a key is an error,
-  `get` of any other is not, `put_new` on it is `Taken`, and `put` and `update_one` on it are errors, so it is never
-  written over. A table that reads all or nothing (`MemoryTable`, `FileTable`) leaves it empty.
+  of records it holds and cannot read or open, and leaves them out of `records`: `get` of such a key is `Unreadable`,
+  `get` of any other is not, `put_new` on it is `Taken`, and `put` and `update_one` on it are `Unreadable`, so it is never
+  written over. A table that reads all or nothing (`MemoryTable`, `FileTable`) leaves it empty; the default `get` reads
+  `unreadable` too.
+- **Such a record is never an absence.** Its account is enrolled: a provider that answered "no such account" for it
+  would let a host skip the factor it holds, or offer a new one to whoever has the password. So `Reloading::read` and
+  `put_with` hand the records over as `Records`, and a provider has to choose: `key` for an account by its key and `find`
+  for one by anything else answer `Unreadable` where an unreadable record may be the one asked for, and
+  `readable` is the records alone, for a provider that has decided what the others mean (listing them under their keys
+  as `AccountInfo::unreadable_at`). `Unreadable` is `GUATIAO_ERR_INTERNAL` through `reading` and `writing`, "could not
+  find out", never `Unknown`, which passes a sign-in on. The snapshot keeps the list for as long as it is current.
 - `check_intent` is what the providers' `put` calls under the table's lock for `AccountPut::intent`: `Taken` maps
   through `writing` to `coqui_access::error::taken()` and `Missing` to `GUATIAO_ERR_NOT_FOUND`.
 - A provider maps a table error with `reading` where it only reads (a table it cannot read
@@ -410,8 +430,8 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
   sealed table) or a removal of nothing leaves it. `changes_since` reads the revision alone; `load` reads the revision and
   the records in one read transaction.
 - A row that does not read as `T`, whose key is not its record's, or that does not open is unreadable: listed in
-  `Snapshot::unreadable` and left out of `records`; `get` of its key is `Invalid`; `put_new` on it `Taken`; `put`,
-  `update_one` and an `update` answering it are `Invalid`; `remove` takes it.
+  `Snapshot::unreadable` and left out of `records`; `get` of its key is `Unreadable`; `put_new` on it `Taken`; `put`,
+  `update_one` and an `update` answering it are `Unreadable`; `remove` takes it.
 - `apart_from(kinds)`: a record whose key one of `kinds` holds is `Taken` when it would be new here (`put`, `put_new`,
   `update`, `update_one`), so one name is one account across keys and passwords.
 - `sealed(sealer)`: each secret `Sealable` names is sealed for `kind`, the key and its part before it is written and

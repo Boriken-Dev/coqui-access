@@ -299,9 +299,9 @@ impl<T> Clone for Sealing<T> {
 /// The records of one kind in [`AccessTables`]: a [`Table`] of `T`.
 ///
 /// A record that cannot be read or opened is listed in [`Snapshot::unreadable`] and left out
-/// of a whole read; a [`get`](Table::get) of its key is an error; it is never written over
-/// ([`put_new`](Table::put_new) on its key is [`SourceError::Taken`], `put` and `update_one`
-/// errors); `remove` takes it.
+/// of a whole read; a [`get`](Table::get) of its key is [`SourceError::Unreadable`]; it is
+/// never written over ([`put_new`](Table::put_new) on its key is [`SourceError::Taken`], `put`
+/// and `update_one` [`SourceError::Unreadable`]); `remove` takes it.
 pub struct DbTable<T> {
     tables: AccessTables,
     kind: &'static str,
@@ -338,8 +338,6 @@ enum Read<T> {
     Record(T),
     Unreadable,
 }
-
-const UNREADABLE: &str = "the record held under that key cannot be read";
 
 impl<T> DbTable<T> {
     /// The same table, where a key held by one of `kinds` is [`SourceError::Taken`] for a new
@@ -436,7 +434,7 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> DbTable<T> {
             Some(_) if new => return Err(Stop::Refused(SourceError::Taken)),
             Some(row) => {
                 if let Read::Unreadable = self.read(row)? {
-                    return Err(Stop::Refused(SourceError::invalid(UNREADABLE)));
+                    return Err(Stop::Refused(SourceError::Unreadable));
                 }
             }
             None => {
@@ -560,7 +558,7 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T> {
             None => Ok(None),
             Some(row) => match self.read(&row)? {
                 Read::Record(record) => Ok(Some(record)),
-                Read::Unreadable => Err(SourceError::invalid(UNREADABLE)),
+                Read::Unreadable => Err(SourceError::Unreadable),
             },
         }
     }
@@ -575,7 +573,7 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T> {
                 Some(row) => match self.read(&row)? {
                     Read::Record(record) => Some(record),
                     Read::Unreadable => {
-                        return Err(Stop::Refused(SourceError::invalid(UNREADABLE)));
+                        return Err(Stop::Refused(SourceError::Unreadable));
                     }
                 },
             };

@@ -53,7 +53,7 @@ pub use hash::{
 pub use record::RecordLimits;
 pub use seal::{SealError, Sealable, Sealer};
 pub use table::{
-    Keyed, MemoryTable, Reloading, Revision, Snapshot, SourceError, Table, Update, UpdateOne,
-    check_field, check_intent, check_keys, unix_now,
+    Keyed, MemoryTable, Records, Reloading, Revision, Snapshot, SourceError, Table, Update,
+    UpdateOne, check_field, check_intent, check_keys, unix_now,
 };
 pub use throttle::{Devices, Throttle, ThrottleLimits};
