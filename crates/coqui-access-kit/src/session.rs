@@ -166,7 +166,8 @@ impl Marks {
 #[map(crate = ::coqui_access::guatiao)]
 #[non_exhaustive]
 pub struct SignedIn {
-    /// Whose session it is: any text the host picks and never gives to somebody else.
+    /// Whose session it is: any text without a NUL that the host picks and never gives to somebody
+    /// else.
     pub person: String,
     /// Display name for a person to read in a list; never compared.
     #[map(default, skip_serializing_if = String::is_empty)]
@@ -518,7 +519,7 @@ impl Sessions {
     /// # Errors
     ///
     /// [`SessionError::Refused`] when both `lasts_s` and `idle_s` are `None` (a session must
-    /// end some day), or when `per_person` is `Some(0)`.
+    /// end some day), or when any limit is `Some(0)`.
     pub fn new(
         table: Arc<dyn Table<SessionRecord>>,
         limits: SessionLimits,
@@ -528,10 +529,16 @@ impl Sessions {
                 "either lasts_s or idle_s must be set".to_owned(),
             ));
         }
-        if limits.per_person == Some(0) {
-            return Err(SessionError::Refused(
-                "per_person must be at least 1".to_owned(),
-            ));
+        for (name, none) in [
+            ("lasts_s", limits.lasts_s == Some(0)),
+            ("idle_s", limits.idle_s == Some(0)),
+            ("per_person", limits.per_person == Some(0)),
+        ] {
+            if none {
+                return Err(SessionError::Refused(format!(
+                    "{name} must be at least 1, or none for no limit"
+                )));
+            }
         }
         Ok(Self {
             table,
@@ -561,10 +568,19 @@ impl Sessions {
     /// Issues a new session for `who`, returning `(token, session)` where `token` is given out
     /// once as `<id>.<secret>`.
     ///
+    /// The new session is stored first; the person's older ones are then trimmed to `per_person`,
+    /// and what cannot be removed now is removed at their next sign-in.
+    ///
     /// # Errors
     ///
-    /// [`SessionError::Unavailable`] if the random source or the table fails.
+    /// [`SessionError::Refused`] when [`SignedIn::person`] holds a NUL, and
+    /// [`SessionError::Unavailable`] if the random source fails or the session cannot be stored.
     pub fn issue(&self, who: SignedIn) -> Result<(String, Session), SessionError> {
+        if who.person.contains('\0') {
+            return Err(SessionError::Refused(
+                "a person holds no NUL character".to_owned(),
+            ));
+        }
         let _guard = self
             .issue_lock
             .lock()
@@ -606,48 +622,45 @@ impl Sessions {
             );
         }
 
-        if let Some(limit) = self.limits.per_person {
-            let max = usize::try_from(limit).unwrap_or(usize::MAX);
-            let existing = self
-                .table
-                .of_account(&record.signed_in.person)
-                .map_err(table_error)?;
-            let mut to_remove = Vec::new();
-            let mut same_kind: Vec<(i64, i64, String)> = Vec::new();
-            {
-                let map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                for held in existing {
-                    if held.id == id {
-                        continue;
-                    }
-                    let mem_used = map.get(&held.id).map(|entry| entry.last_used);
-                    if !record_alive_with(&held, now, mem_used, self.limits.idle_s) {
-                        to_remove.push(held.id);
-                        continue;
-                    }
-                    if held.signed_in.program == record.signed_in.program {
-                        let effective_seen = mem_used.map_or(held.seen, |used| used.max(held.seen));
-                        same_kind.push((effective_seen, held.issued, held.id));
-                    }
-                }
-            }
-            if same_kind.len() + 1 > max {
-                same_kind.sort();
-                let evict = same_kind.len() + 1 - max;
-                for (_, _, victim_id) in same_kind.into_iter().take(evict) {
-                    to_remove.push(victim_id);
-                }
-            }
-            for victim_id in to_remove {
-                let _ = self.table.remove(&victim_id).map_err(table_error)?;
-                self.state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&victim_id);
-            }
-        }
+        // The session is stored, so what is left over waits for the next sign-in.
+        let _ = self.trim(&record, now);
 
         Ok((token, record.into_session(now)))
+    }
+
+    /// Removes what has run out of the person `new` belongs to, and their sessions of its kind past
+    /// `per_person`, the one unused longest first.
+    fn trim(&self, new: &SessionRecord, now: i64) -> Result<(), SourceError> {
+        let Some(limit) = self.limits.per_person else {
+            return Ok(());
+        };
+        let max = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut gone = Vec::new();
+        let mut same_kind: Vec<(i64, i64, String)> = Vec::new();
+        let existing = self.table.of_account(&new.signed_in.person)?;
+        {
+            let map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            for held in existing.into_iter().filter(|held| held.id != new.id) {
+                let mem_used = map.get(&held.id).map(|entry| entry.last_used);
+                if !record_alive_with(&held, now, mem_used, self.limits.idle_s) {
+                    gone.push(held.id);
+                } else if held.signed_in.program == new.signed_in.program {
+                    let used = mem_used.map_or(held.seen, |used| used.max(held.seen));
+                    same_kind.push((used, held.issued, held.id));
+                }
+            }
+        }
+        same_kind.sort();
+        let over = (same_kind.len() + 1).saturating_sub(max);
+        gone.extend(same_kind.into_iter().take(over).map(|(_, _, id)| id));
+        for id in gone {
+            self.table.remove(&id)?;
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+        }
+        Ok(())
     }
 
     /// Checks `token` (`<id>.<secret>`), reading one record and never writing.

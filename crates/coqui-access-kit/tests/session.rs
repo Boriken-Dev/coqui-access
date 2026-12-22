@@ -1,5 +1,6 @@
 //! Tests for `coqui_access_kit::session`, run identically over `MemoryTable` and (with
-//! feature `db`) `DbTable` on SQLite.
+//! feature `db`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run
+//! with `--ignored` and `COQUI_ACCESS_TEST_POSTGRES_URL` naming a server whose user may make schemas.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
@@ -42,6 +43,8 @@ struct CountingTable {
     writes: AtomicUsize,
     refuse_writes: AtomicBool,
     fail_put_new: AtomicBool,
+    fail_removes: AtomicBool,
+    fail_of_account: AtomicBool,
     fail_reads: AtomicBool,
     invalid_reads: AtomicBool,
     fail_sweeps: AtomicBool,
@@ -54,6 +57,8 @@ impl CountingTable {
             writes: AtomicUsize::new(0),
             refuse_writes: AtomicBool::new(false),
             fail_put_new: AtomicBool::new(false),
+            fail_removes: AtomicBool::new(false),
+            fail_of_account: AtomicBool::new(false),
             fail_reads: AtomicBool::new(false),
             invalid_reads: AtomicBool::new(false),
             fail_sweeps: AtomicBool::new(false),
@@ -113,6 +118,9 @@ impl Table<SessionRecord> for CountingTable {
 
     fn remove(&self, key: &str) -> Result<bool, SourceError> {
         self.check_write()?;
+        if self.fail_removes.load(Ordering::SeqCst) {
+            return Err(SourceError::unavailable("remove failed"));
+        }
         self.inner.remove(key)
     }
 
@@ -133,6 +141,9 @@ impl Table<SessionRecord> for CountingTable {
 
     fn of_account(&self, account: &str) -> Result<Vec<SessionRecord>, SourceError> {
         self.check_read()?;
+        if self.fail_of_account.load(Ordering::SeqCst) {
+            return Err(SourceError::unavailable("of_account failed"));
+        }
         self.inner.of_account(account)
     }
 
@@ -761,16 +772,14 @@ fn future_times_and_password_within(factory: &dyn StoreFactory) {
     assert!(!st.password_within(139));
 }
 
-fn unavailable_table_is_never_gone_and_person_supports_nul_and_newlines(
-    factory: &dyn StoreFactory,
-) {
+fn unavailable_table_is_never_gone_and_person_is_any_text_without_nul(factory: &dyn StoreFactory) {
     let raw = factory.fresh();
     let table = Arc::new(CountingTable::new(raw));
     let now = Arc::new(AtomicI64::new(START));
     let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
 
-    let p1 = "ana\0one\nline";
-    let p2 = "ana\0two\nline";
+    let p1 = "ana one\nline";
+    let p2 = "ana two\nline";
     let (tok1, s1) = sessions.issue(signed_in(p1, &[methods::PASSWORD])).unwrap();
     let (tok2, _s2) = sessions.issue(signed_in(p2, &[methods::PASSWORD])).unwrap();
 
@@ -781,6 +790,14 @@ fn unavailable_table_is_never_gone_and_person_supports_nul_and_newlines(
         sessions.list(p1).unwrap()[0].id,
         sessions.list(p2).unwrap()[0].id
     );
+
+    // The same on every table: a person holding NUL is refused, and a token holding one is nobody's.
+    assert!(matches!(
+        sessions.issue(signed_in("ana\0", &[methods::PASSWORD])),
+        Err(SessionError::Refused(_))
+    ));
+    assert!(matches!(sessions.check("a\0b.c").unwrap(), Checked::Gone));
+    assert!(matches!(sessions.standing("a\0b").unwrap(), Checked::Gone));
 
     table.fail_reads.store(true, Ordering::SeqCst);
     assert!(matches!(
@@ -996,37 +1013,83 @@ fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
     assert_eq!(raw2.get(&s_exp.id).unwrap(), None);
 }
 
+fn a_new_session_stands_when_the_old_ones_cannot_be_trimmed(factory: &dyn StoreFactory) {
+    let table = Arc::new(CountingTable::new(factory.fresh()));
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default().per_person(Some(1));
+    let sessions = with_clock(table.clone(), limits, &now);
+    let issue = || sessions.issue(signed_in("ana", &[methods::PASSWORD]));
+    let held = || sessions.list("ana").unwrap().len();
+    issue().unwrap();
+
+    for broken in [&table.fail_removes, &table.fail_of_account] {
+        now.fetch_add(1, Ordering::SeqCst);
+        broken.store(true, Ordering::SeqCst);
+        let (token, _) = issue().expect("the session was stored");
+        broken.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            sessions.check(&token).unwrap(),
+            Checked::Stands(_)
+        ));
+        assert_eq!(held(), 2);
+
+        // The next sign-in takes away what was left over.
+        now.fetch_add(1, Ordering::SeqCst);
+        issue().unwrap();
+        assert_eq!(held(), 1);
+    }
+}
+
+fn a_limit_of_no_seconds_is_refused(factory: &dyn StoreFactory) {
+    for limits in [
+        SessionLimits::default().lasts_s(Some(0)),
+        SessionLimits::default().idle_s(Some(0)),
+    ] {
+        assert!(matches!(
+            Sessions::new(factory.fresh(), limits),
+            Err(SessionError::Refused(_))
+        ));
+    }
+}
+
+/// Every test over the tables `$make` makes, each with the attributes given.
 macro_rules! session_tests {
-    ($make:expr, $($name:ident),* $(,)?) => {
-        $(
-            #[test]
-            fn $name() {
-                super::$name(&$make);
-            }
-        )*
+    ([$(#[$attr:meta])*] $make:expr) => {
+        session_tests! { @each [$(#[$attr])*] $make;
+            token_verification_and_no_secret_in_table_debug_or_errors,
+            fixed_end_and_idle_time_each_alone_and_both_and_neither,
+            check_and_standing_write_nothing,
+            is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives,
+            host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle,
+            per_person_eviction_programs_apart_off_and_concurrent,
+            every_which_and_end_id,
+            future_times_and_password_within,
+            unavailable_table_is_never_gone_and_person_is_any_text_without_nul,
+            issue_stores_before_evicting,
+            per_person_removes_expired_and_does_not_count_them,
+            sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue,
+            a_new_session_stands_when_the_old_ones_cannot_be_trimmed,
+            a_limit_of_no_seconds_is_refused,
+        }
+    };
+    (@each $attrs:tt $make:expr; $($name:ident),* $(,)?) => {
+        $(session_tests! { @one $attrs $make; $name })*
+    };
+    (@one [$(#[$attr:meta])*] $make:expr; $name:ident) => {
+        #[test]
+        $(#[$attr])*
+        fn $name() {
+            crate::$name(&$make);
+        }
     };
 }
 
 mod memory {
-    session_tests!(
-        super::MemoryFactory,
-        token_verification_and_no_secret_in_table_debug_or_errors,
-        fixed_end_and_idle_time_each_alone_and_both_and_neither,
-        check_and_standing_write_nothing,
-        is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives,
-        host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle,
-        per_person_eviction_programs_apart_off_and_concurrent,
-        every_which_and_end_id,
-        future_times_and_password_within,
-        unavailable_table_is_never_gone_and_person_supports_nul_and_newlines,
-        issue_stores_before_evicting,
-        per_person_removes_expired_and_does_not_count_them,
-        sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue,
-    );
+    session_tests!([] super::MemoryFactory);
 }
 
 #[cfg(feature = "db")]
-mod sqlite {
+mod db {
     use std::borrow::Cow;
     use std::sync::atomic::AtomicUsize;
 
@@ -1034,37 +1097,52 @@ mod sqlite {
     use coqui_access_kit::Keyed;
     use coqui_access_kit::db::{AccessTables, TableNames};
     use coqui_db::records::{RecordSchema, Store};
+    use coqui_db::testing::TestSchema;
     use coqui_db::{Location, Settings};
 
     use super::*;
 
     const KIND: &str = "test:sessions";
+    const POSTGRES: &str = "COQUI_ACCESS_TEST_POSTGRES_URL";
 
     struct DbFactory {
         tables: AccessTables,
         next_kind: AtomicUsize,
-        _dir: tempfile::TempDir,
+        // Dropped after the store opened on it.
+        _place: Place,
+    }
+
+    enum Place {
+        Directory { _dir: tempfile::TempDir },
+        Schema { _schema: TestSchema },
     }
 
     impl DbFactory {
-        fn new() -> Self {
+        fn sqlite() -> Self {
             let dir = tempfile::tempdir().unwrap();
+            let location = Location::file(&dir.path().join("sessions.db"));
+            Self::open(location, Place::Directory { _dir: dir })
+        }
+
+        fn postgres() -> Self {
+            let server = std::env::var(POSTGRES)
+                .unwrap_or_else(|_| panic!("{POSTGRES} names no PostgreSQL server for this test"));
+            let schema = TestSchema::create(&server).unwrap();
+            Self::open(schema.location(), Place::Schema { _schema: schema })
+        }
+
+        fn open(location: Location, place: Place) -> Self {
             let schema = AccessTables::declare(
                 RecordSchema::builder("session_test", 1),
                 &TableNames::default(),
             )
             .build()
             .unwrap();
-            let store = Store::open(
-                Location::file(&dir.path().join("sessions.db")),
-                &schema,
-                Settings::default(),
-            )
-            .unwrap();
+            let store = Store::open(location, &schema, Settings::default()).unwrap();
             Self {
                 tables: AccessTables::new(Arc::new(store), TableNames::default()),
                 next_kind: AtomicUsize::new(0),
-                _dir: dir,
+                _place: place,
             }
         }
     }
@@ -1094,25 +1172,11 @@ mod sqlite {
         }
     }
 
-    session_tests!(
-        DbFactory::new(),
-        token_verification_and_no_secret_in_table_debug_or_errors,
-        fixed_end_and_idle_time_each_alone_and_both_and_neither,
-        check_and_standing_write_nothing,
-        is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives,
-        host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle,
-        per_person_eviction_programs_apart_off_and_concurrent,
-        every_which_and_end_id,
-        future_times_and_password_within,
-        unavailable_table_is_never_gone_and_person_supports_nul_and_newlines,
-        issue_stores_before_evicting,
-        per_person_removes_expired_and_does_not_count_them,
-        sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue,
-    );
+    session_tests!([] DbFactory::sqlite());
 
     #[test]
     fn unreadable_session_and_remove_account_on_sqlite() {
-        let db = DbFactory::new();
+        let db = DbFactory::sqlite();
         let table = Arc::new(db.tables.table::<SessionRecord>(KIND));
         let now = Arc::new(AtomicI64::new(START));
         let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
@@ -1171,5 +1235,14 @@ mod sqlite {
             sessions.standing("bad-bob").unwrap(),
             Checked::Gone
         ));
+    }
+
+    mod postgres {
+        use super::DbFactory;
+
+        session_tests!(
+            [#[ignore = "PostgreSQL: set COQUI_ACCESS_TEST_POSTGRES_URL and pass --ignored"]]
+            DbFactory::postgres()
+        );
     }
 }

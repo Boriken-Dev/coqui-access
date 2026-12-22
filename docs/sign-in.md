@@ -164,11 +164,15 @@ fn handle_request(
     let Checked::Stands(standing) = sessions.check(token)? else {
         return Ok(None);
     };
-    let Ok(Some(person)) = directory.lookup(Lookup {
-        by: "id".to_owned(),
-        value: standing.person().to_owned(),
-        ..Lookup::default()
-    }) else {
+    // A directory that cannot answer is not a person who is gone.
+    let found = directory
+        .lookup(Lookup {
+            by: "id".to_owned(),
+            value: standing.person().to_owned(),
+            ..Lookup::default()
+        })
+        .map_err(|_| SessionError::Unavailable("the directory did not answer".to_owned()))?;
+    let Some(person) = found else {
         return Ok(None);
     };
     let Ok(decision) = policy.decide(standing.resume(person.clone())) else {

@@ -424,7 +424,8 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
 ```
 
 - Columns: `access_records` is `(kind, key) -> record` (the record as a guatiao value, one nested column) and `account`
-  (nullable text, indexed, from `Keyed::account`); `access_revisions` is `kind -> revision`. No SQL: coqui-db's records make
+  (nullable text, indexed, from `Keyed::account`), and neither it nor the key holds a NUL: writing one is `Invalid`, and
+  asking for one finds nothing; `access_revisions` is `kind -> revision`. No SQL: coqui-db's records make
   and step them. A catalog that holds the two tables without `account` needs `step_account` at its next version.
 - Kinds are the host's names, `<product>:<what>`; the kit's own pieces take theirs as an argument.
 - Every change is one write transaction that first holds both tables' counters (`RecordTx::hold`, in name order), so
@@ -605,7 +606,7 @@ impl Sessions {
 ```
 
 - `Sessions::new` returns `Refused` when both `lasts_s` and `idle_s` are `None` (a session
-  must end some day) or when `per_person` is `Some(0)`.
+  must end some day) or when any limit is `Some(0)`. `issue` refuses a `person` holding a NUL.
 - **A session that stands is not yet a sign-in that stands.** `check` and `standing` confirm
   only that the session was issued, has not ended and has not run out. Always look the person
   up again and ask `SignInPolicy::decide` via `StandingSession::resume(person)`.
@@ -625,7 +626,8 @@ impl Sessions {
   restart—ends it at `idle_s`.
 - `issue` stores the new session first, then removes expired sessions of `person` and evicts
   the oldest unused live sessions of the same `program` kind past `per_person` (programs and
-  pages counted apart). `issue` also calls `sweep` at most once an hour in the process and
+  pages counted apart). What cannot be removed then does not fail the sign-in and goes at the
+  next one. `issue` also calls `sweep` at most once an hour in the process and
   ignores a sweep failure. `sweep` removes expired records (judged with the process's latest
   use) in one `Table::remove_where` write, forgets them in memory, and forgets in-memory
   entries no longer in the table.
