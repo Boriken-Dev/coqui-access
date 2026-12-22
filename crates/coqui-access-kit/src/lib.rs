@@ -41,6 +41,7 @@ pub mod pins;
 pub mod record;
 pub mod seal;
 pub mod secret;
+pub mod session;
 pub mod table;
 pub mod throttle;
 
