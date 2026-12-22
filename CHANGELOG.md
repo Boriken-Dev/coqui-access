@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::flow`: waiting sign-ins between their steps.** `Flow` keeps a sign-in between steps by token digest
+  (domain `"flow"`) in a `Table<WaitingRecord>`, enforces `FlowLimits` (`lasts_s` 300 s, `tries` 5, `per_person` 8), reads without
+  writing (`find`), counts tries atomically before checking a provider (`begin_try`, with `not_judged` giving a try back),
+  verifies every step names the same person (`first`, `Trying::pass`), merges concurrent steps (`Next::Again`, even when a stale
+  decision refused), keeps certificate marks from being replaced by non-certificate steps, preserves notes until replaced, supports
+  `keep`, `copy` and single-winner `hand_over`, trims oldest records per person after storing, sweeps expired records (`sweep`, and
+  at most once an hour on `settle` and `keep`), and hands the completed `SignedIn` to `Sessions::issue`.
+
 - **`coqui_access_kit::session`: standing sessions a sign-in leaves behind.** `Sessions` issues `<id>.<secret>` tokens once
   (keeping only a domain-separated SHA-256 digest in `SessionRecord`, compared in constant time), checks tokens (`check`)
   and verified session ids (`standing`) by reading one record without writing, updates `seen` off the request (`touch`

@@ -25,6 +25,9 @@ the caller hands it.
 - **Sign-in throttle** - `Throttle` says whether a sign-in may be tried before any directory is asked: by
   address, IPv6 network, account and person, in this process or on a table every process shares; a device
   `Devices` marked after a sign-in has its own budget, so guessing from elsewhere locks nobody out.
+- **Waiting sign-ins** - `flow::Flow` keeps a sign-in between its steps by token digest (`domain = "flow"`),
+  counts tries atomically before checking a provider (`begin_try` / `not_judged`), merges concurrent right steps
+  (`Next::Again`), protects certificate marks, and hands the completed `SignedIn` to `session::Sessions::issue`.
 - **Sessions and cookies** - `session::Sessions` issues `<id>.<secret>` tokens once (keeping only domain-separated
   digests), checks by reading one record without writing, sweeps expired sessions, and ends sessions by id, token,
   or sign-in step (`Which`). `cookie::SessionCookie` formats `__Host-`/`__Secure-` `Set-Cookie` headers and refuses
@@ -107,6 +110,7 @@ combination, `Argon2Params::new` and making a hash do.
 | `matcher` | `Matcher`, `MatchRule`: claims to a directory account by templates and LDAP filters (values escaped), the first rule that finds exactly one account winning. |
 | `pins` | `PinSource`, `AuthorizedFile` (a per-user file read as sshd reads `authorized_keys`, through a reader the consumer may supply), `TablePins`: where an account's pinned certificates live. |
 | `secret` | `generate`, `identifier`, `hash`, `hash_bytes`, `same`, `is_hash`, `mac`, `verify_mac`. |
+| `flow` | `Flow`, `FlowLimits`, `WaitingRecord`, `Waiting`, `Trying`, `Stepped`, `Found`, `Tried`, `Next`, `FlowError`, `OtherPerson`. |
 | `session` | `Sessions`, `SessionLimits`, `SignedIn`, `Marks`, `Session`, `SessionRecord`, `StandingSession`, `Checked`, `Which`, `SessionError`. |
 | `cookie` | `SessionCookie`, `own_page`. |
 | `cache` | Feature `cache`. `Cached`, `CacheOptions`, `CacheSetting`, `DEFAULT_TTL`, `DEFAULT_NEGATIVE_TTL`, `DEFAULT_MAX_ENTRIES`. |
