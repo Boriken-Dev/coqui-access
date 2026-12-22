@@ -178,11 +178,17 @@ fn a_connection_a_person_bound_on_is_bound_as_the_search_account_before_it_is_re
     assert_eq!(wrong, Verdict::Invalid);
     assert_eq!(stub.accepted(), 1, "both logins used the one connection");
     // Each login: the search account, the person, the search account again. Whatever the
-    // person's bind answered, the connection was never left as the person: the last bind
-    // on it is the search account's.
-    assert_eq!(stub.binds(), 5);
-    assert_eq!(stub.binds_as(SEARCH_ACCOUNT), 3);
-    assert_eq!(stub.binds_as(PERSON), 2);
+    // person's bind answered, the connection was never left as the person.
+    assert_eq!(
+        stub.bind_dns(),
+        [
+            SEARCH_ACCOUNT,
+            PERSON,
+            SEARCH_ACCOUNT,
+            PERSON,
+            SEARCH_ACCOUNT
+        ]
+    );
 }
 
 #[test]
@@ -195,8 +201,6 @@ fn an_anonymous_search_account_is_bound_anonymously_again_after_a_person() {
     }
     // An anonymous search account sends no bind of its own; after a person's bind the
     // connection is made anonymous again, and so serves the next login.
-    assert_eq!(stub.binds(), 4);
-    assert_eq!(stub.binds_as(PERSON), 2);
-    assert_eq!(stub.binds_as(""), 2);
+    assert_eq!(stub.bind_dns(), [PERSON, "", PERSON, ""]);
     assert_eq!(stub.accepted(), 1);
 }

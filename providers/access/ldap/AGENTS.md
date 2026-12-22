@@ -159,7 +159,7 @@ impl LdapStandIn {
     pub fn set_people(&self, people: Vec<Entry>);        // from the next request, on open connections too; binds are checked from here on
     pub fn set_behaviour(&self, behaviour: Behaviour);   // from the next request; the start is Answers { delay: ZERO }
     pub fn drop_connections(&self);                      // closes every open connection; keeps listening
-    pub fn binds(&self) -> usize;  pub fn binds_as(&self, dn: &str) -> usize;  pub fn searches(&self) -> usize;
+    pub fn binds(&self) -> usize;  pub fn binds_as(&self, dn: &str) -> usize;  pub fn bind_dns(&self) -> Vec<String>;  pub fn searches(&self) -> usize;
     pub fn accepted(&self) -> usize;  pub fn live(&self) -> usize;  pub fn peak(&self) -> usize;
 }
 ```

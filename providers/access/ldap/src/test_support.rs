@@ -247,6 +247,12 @@ impl LdapStandIn {
             .count()
     }
 
+    /// The name each bind gave, in the order they came and whatever their answer; empty for an
+    /// anonymous one. The last is who a connection was left as.
+    pub fn bind_dns(&self) -> Vec<String> {
+        held(&self.shared.binds_seen).clone()
+    }
+
     /// How many searches were received, whatever their answer.
     pub fn searches(&self) -> usize {
         self.shared.counts.searches.load(Ordering::SeqCst)
