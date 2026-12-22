@@ -271,13 +271,129 @@ fn an_unreadable_account_says_so_and_a_read_one_writes_nothing() {
     assert_eq!(map.get("unreadable"), Some(&Value::from(true)));
 }
 
-/// `taken` is told apart from every other refusal, as `busy` is.
+/// `taken` and the ownership refusals are told apart from every other refusal, as `busy` is.
 #[test]
-fn a_taken_name_is_its_own_refusal() {
-    use coqui_access::error::{ambiguous, busy, is_taken, taken};
+fn a_taken_name_and_ownership_refusals_are_their_own_refusals() {
+    use coqui_access::error::{
+        ambiguous, busy, disabled, full, is_ambiguous, is_busy, is_disabled, is_full, is_others,
+        is_taken, is_unowned, is_unreadable, others, taken, unowned, unreadable,
+    };
+    use coqui_access::guatiao::Status;
+
     assert!(is_taken(&taken()));
     assert!(!is_taken(&busy()) && !is_taken(&ambiguous()));
-    assert!(!coqui_access::error::is_busy(&taken()));
+    assert!(!is_busy(&taken()));
+
+    let all = [
+        (
+            "taken",
+            taken(),
+            is_taken as fn(&_) -> bool,
+            Status::GUATIAO_ERR_BAD_VALUE,
+        ),
+        ("others", others(), is_others, Status::GUATIAO_ERR_BAD_VALUE),
+        ("full", full(), is_full, Status::GUATIAO_ERR_BAD_VALUE),
+        (
+            "disabled",
+            disabled(),
+            is_disabled,
+            Status::GUATIAO_ERR_BAD_VALUE,
+        ),
+        (
+            "unowned",
+            unowned(),
+            is_unowned,
+            Status::GUATIAO_ERR_BAD_VALUE,
+        ),
+        (
+            "unreadable",
+            unreadable(),
+            is_unreadable,
+            Status::GUATIAO_ERR_INTERNAL,
+        ),
+        ("busy", busy(), is_busy, Status::GUATIAO_ERR_BAD_VALUE),
+        (
+            "ambiguous",
+            ambiguous(),
+            is_ambiguous,
+            Status::GUATIAO_ERR_BAD_VALUE,
+        ),
+    ];
+    for (i, (name, error, check, status)) in all.iter().enumerate() {
+        assert_eq!(error.status, *status, "{name}");
+        assert!(check(error), "{name}");
+        for (j, (other_name, other, _, _)) in all.iter().enumerate() {
+            if i != j {
+                assert!(!check(other), "{name} matched {other_name}");
+            }
+        }
+    }
+}
+
+/// The `owner`, `only` and `claim` fields round-trip, default when absent, and `Debug` hides
+/// every `owner` value.
+#[test]
+fn owner_fields_round_trip_and_debug_hides_values() {
+    let put = AccountPut {
+        name: "alice".to_owned(),
+        owner: Some("owner-secret-1".to_owned()),
+        only: true,
+        claim: true,
+        ..AccountPut::default()
+    };
+    let read = AccountPut::from_value(&put.to_value().unwrap()).unwrap();
+    assert_eq!(read, put);
+
+    let bare_put = AccountPut {
+        name: "alice".to_owned(),
+        ..AccountPut::default()
+    };
+    let map = Map::try_from(bare_put.to_value().unwrap()).unwrap();
+    assert_eq!(map.get("only"), None);
+    assert_eq!(map.get("claim"), None);
+    assert_eq!(map.get("owner"), None);
+
+    let info = AccountInfo {
+        id: "id-1".to_owned(),
+        name: "alice".to_owned(),
+        owner: Some("owner-secret-2".to_owned()),
+        ..AccountInfo::default()
+    };
+    assert_eq!(
+        AccountInfo::from_value(&info.to_value().unwrap()).unwrap(),
+        info
+    );
+
+    let lookup = Lookup {
+        by: "id".to_owned(),
+        value: "id-1".to_owned(),
+        owner: Some("owner-secret-3".to_owned()),
+        ..Lookup::default()
+    };
+    assert_eq!(
+        Lookup::from_value(&lookup.to_value().unwrap()).unwrap(),
+        lookup
+    );
+
+    let person = Person {
+        id: "id-1".to_owned(),
+        name: "alice".to_owned(),
+        owner: Some("owner-secret-4".to_owned()),
+        ..Person::default()
+    };
+    assert_eq!(
+        Person::from_value(&person.to_value().unwrap()).unwrap(),
+        person
+    );
+
+    let shown = format!("{put:?} {lookup:?} {person:?}");
+    for leaked in ["owner-secret-1", "owner-secret-3", "owner-secret-4"] {
+        assert!(!shown.contains(leaked), "{shown}");
+    }
+    assert!(
+        shown.contains("only: true") && shown.contains("claim: true"),
+        "{shown}"
+    );
 }
 
 /// A passkey sign-in's models round-trip, an attempt written before `challenge` existed still
@@ -370,6 +486,7 @@ fn claims_round_trip_and_show_counts_not_values() {
         by: "claims".to_owned(),
         value: "label".to_owned(),
         claims: Some(claims.clone()),
+        ..Lookup::default()
     };
     let value = lookup.to_value().unwrap();
     assert_eq!(Lookup::from_value(&value).unwrap(), lookup);
