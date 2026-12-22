@@ -2,14 +2,17 @@
 //! feature `db`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run
 //! with `--ignored` and `COQUI_ACCESS_TEST_POSTGRES_URL` naming a server whose user may make schemas.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+mod support;
+
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Barrier};
 
 use coqui_access::{Factor, Person, methods, purposes};
 use coqui_access_kit::session::{
     Checked, Marks, SessionError, SessionLimits, SessionRecord, Sessions, SignedIn, Which,
 };
-use coqui_access_kit::{MemoryTable, Revision, Snapshot, SourceError, Table, UpdateOne, secret};
+use coqui_access_kit::{Table, secret};
+use support::{CountingTable, MemoryFactory, StoreFactory};
 
 const START: i64 = 1_700_000_000;
 
@@ -26,152 +29,6 @@ fn signed_in(person: &str, methods_used: &[&str]) -> SignedIn {
         .name(format!("Name of {person}"))
 }
 
-trait StoreFactory {
-    fn fresh(&self) -> Arc<dyn Table<SessionRecord>>;
-}
-
-struct MemoryFactory;
-
-impl StoreFactory for MemoryFactory {
-    fn fresh(&self) -> Arc<dyn Table<SessionRecord>> {
-        Arc::new(MemoryTable::new())
-    }
-}
-
-struct CountingTable {
-    inner: Arc<dyn Table<SessionRecord>>,
-    writes: AtomicUsize,
-    refuse_writes: AtomicBool,
-    fail_put_new: AtomicBool,
-    fail_removes: AtomicBool,
-    fail_of_account: AtomicBool,
-    fail_reads: AtomicBool,
-    invalid_reads: AtomicBool,
-    fail_sweeps: AtomicBool,
-}
-
-impl CountingTable {
-    fn new(inner: Arc<dyn Table<SessionRecord>>) -> Self {
-        Self {
-            inner,
-            writes: AtomicUsize::new(0),
-            refuse_writes: AtomicBool::new(false),
-            fail_put_new: AtomicBool::new(false),
-            fail_removes: AtomicBool::new(false),
-            fail_of_account: AtomicBool::new(false),
-            fail_reads: AtomicBool::new(false),
-            invalid_reads: AtomicBool::new(false),
-            fail_sweeps: AtomicBool::new(false),
-        }
-    }
-
-    fn writes(&self) -> usize {
-        self.writes.load(Ordering::SeqCst)
-    }
-
-    fn check_read(&self) -> Result<(), SourceError> {
-        if self.invalid_reads.load(Ordering::SeqCst) {
-            Err(SourceError::invalid("corrupt session table"))
-        } else if self.fail_reads.load(Ordering::SeqCst) {
-            Err(SourceError::unavailable("table read failed"))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn check_write(&self) -> Result<(), SourceError> {
-        self.writes.fetch_add(1, Ordering::SeqCst);
-        if self.refuse_writes.load(Ordering::SeqCst) {
-            Err(SourceError::unavailable("table write refused"))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl Table<SessionRecord> for CountingTable {
-    fn load(&self) -> Result<Snapshot<SessionRecord>, SourceError> {
-        self.check_read()?;
-        self.inner.load()
-    }
-
-    fn changes_since(
-        &self,
-        since: Revision,
-    ) -> Result<Option<Snapshot<SessionRecord>>, SourceError> {
-        self.check_read()?;
-        self.inner.changes_since(since)
-    }
-
-    fn put(&self, record: SessionRecord) -> Result<(), SourceError> {
-        self.check_write()?;
-        self.inner.put(record)
-    }
-
-    fn put_new(&self, record: SessionRecord) -> Result<(), SourceError> {
-        self.check_write()?;
-        if self.fail_put_new.load(Ordering::SeqCst) {
-            return Err(SourceError::unavailable("put_new failed"));
-        }
-        self.inner.put_new(record)
-    }
-
-    fn remove(&self, key: &str) -> Result<bool, SourceError> {
-        self.check_write()?;
-        if self.fail_removes.load(Ordering::SeqCst) {
-            return Err(SourceError::unavailable("remove failed"));
-        }
-        self.inner.remove(key)
-    }
-
-    fn update_one(
-        &self,
-        key: &str,
-        make: &mut UpdateOne<'_, SessionRecord>,
-    ) -> Result<(), SourceError> {
-        self.check_read()?;
-        self.check_write()?;
-        self.inner.update_one(key, make)
-    }
-
-    fn get(&self, key: &str) -> Result<Option<SessionRecord>, SourceError> {
-        self.check_read()?;
-        self.inner.get(key)
-    }
-
-    fn of_account(&self, account: &str) -> Result<Vec<SessionRecord>, SourceError> {
-        self.check_read()?;
-        if self.fail_of_account.load(Ordering::SeqCst) {
-            return Err(SourceError::unavailable("of_account failed"));
-        }
-        self.inner.of_account(account)
-    }
-
-    fn remove_account(&self, account: &str) -> Result<usize, SourceError> {
-        self.check_write()?;
-        self.inner.remove_account(account)
-    }
-
-    fn remove_where(
-        &self,
-        condition: &mut dyn FnMut(&SessionRecord) -> bool,
-    ) -> Result<usize, SourceError> {
-        self.check_read()?;
-        if self.fail_sweeps.load(Ordering::SeqCst) {
-            return Err(SourceError::unavailable("sweep write refused"));
-        }
-        if self.refuse_writes.load(Ordering::SeqCst) {
-            self.writes.fetch_add(1, Ordering::SeqCst);
-            return Err(SourceError::unavailable("table write refused"));
-        }
-        let removed = self.inner.remove_where(condition)?;
-        if removed > 0 {
-            self.writes.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(removed)
-    }
-}
-
 fn with_clock(
     table: Arc<dyn Table<SessionRecord>>,
     limits: SessionLimits,
@@ -183,7 +40,9 @@ fn with_clock(
         .clock(move || clock.load(Ordering::SeqCst))
 }
 
-fn token_verification_and_no_secret_in_table_debug_or_errors(factory: &dyn StoreFactory) {
+fn token_verification_and_no_secret_in_table_debug_or_errors(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
     let table = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
     let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
@@ -254,7 +113,9 @@ fn token_verification_and_no_secret_in_table_debug_or_errors(factory: &dyn Store
     let _ = stored_dbg;
 }
 
-fn fixed_end_and_idle_time_each_alone_and_both_and_neither(factory: &dyn StoreFactory) {
+fn fixed_end_and_idle_time_each_alone_and_both_and_neither(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
     assert!(matches!(
         Sessions::new(
             factory.fresh(),
@@ -333,7 +194,7 @@ fn fixed_end_and_idle_time_each_alone_and_both_and_neither(factory: &dyn StoreFa
     assert!(matches!(both.check(&tok_b2).unwrap(), Checked::Gone));
 }
 
-fn check_and_standing_write_nothing(factory: &dyn StoreFactory) {
+fn check_and_standing_write_nothing(factory: &dyn StoreFactory<SessionRecord>) {
     let raw = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
     let issuer = with_clock(raw.clone(), SessionLimits::default(), &now);
@@ -362,7 +223,7 @@ fn check_and_standing_write_nothing(factory: &dyn StoreFactory) {
 }
 
 fn is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives(
-    factory: &dyn StoreFactory,
+    factory: &dyn StoreFactory<SessionRecord>,
 ) {
     let raw = factory.fresh();
     let table = Arc::new(CountingTable::new(raw));
@@ -462,7 +323,7 @@ fn is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives
 }
 
 fn host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle(
-    factory: &dyn StoreFactory,
+    factory: &dyn StoreFactory<SessionRecord>,
 ) {
     let table = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
@@ -481,7 +342,9 @@ fn host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle(
     assert!(matches!(second.check(&token).unwrap(), Checked::Gone));
 }
 
-fn per_person_eviction_programs_apart_off_and_concurrent(factory: &dyn StoreFactory) {
+fn per_person_eviction_programs_apart_off_and_concurrent(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
     let table = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
     let limits = SessionLimits::default().per_person(Some(2));
@@ -565,7 +428,7 @@ fn per_person_eviction_programs_apart_off_and_concurrent(factory: &dyn StoreFact
     assert_eq!(bounded.list("crowd").unwrap().len(), 3);
 }
 
-fn every_which_and_end_id(factory: &dyn StoreFactory) {
+fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
     let now = Arc::new(AtomicI64::new(START));
     let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
 
@@ -734,7 +597,7 @@ fn every_which_and_end_id(factory: &dyn StoreFactory) {
     ));
 }
 
-fn future_times_and_password_within(factory: &dyn StoreFactory) {
+fn future_times_and_password_within(factory: &dyn StoreFactory<SessionRecord>) {
     let now = Arc::new(AtomicI64::new(START + 60));
     let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
     let (tok, _) = sessions
@@ -772,7 +635,9 @@ fn future_times_and_password_within(factory: &dyn StoreFactory) {
     assert!(!st.password_within(139));
 }
 
-fn unavailable_table_is_never_gone_and_person_is_any_text_without_nul(factory: &dyn StoreFactory) {
+fn unavailable_table_is_never_gone_and_person_is_any_text_without_nul(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
     let raw = factory.fresh();
     let table = Arc::new(CountingTable::new(raw));
     let now = Arc::new(AtomicI64::new(START));
@@ -832,7 +697,7 @@ fn unavailable_table_is_never_gone_and_person_is_any_text_without_nul(factory: &
     assert!(matches!(sessions.check(&tok2).unwrap(), Checked::Stands(_)));
 }
 
-fn issue_stores_before_evicting(factory: &dyn StoreFactory) {
+fn issue_stores_before_evicting(factory: &dyn StoreFactory<SessionRecord>) {
     // Failed store does not evict an existing session.
     let raw = factory.fresh();
     let table = Arc::new(CountingTable::new(raw.clone()));
@@ -861,7 +726,7 @@ fn issue_stores_before_evicting(factory: &dyn StoreFactory) {
     assert!(matches!(sessions.check(&p2).unwrap(), Checked::Stands(_)));
 }
 
-fn per_person_removes_expired_and_does_not_count_them(factory: &dyn StoreFactory) {
+fn per_person_removes_expired_and_does_not_count_them(factory: &dyn StoreFactory<SessionRecord>) {
     let raw = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
     let limits = SessionLimits::default()
@@ -892,7 +757,7 @@ fn per_person_removes_expired_and_does_not_count_them(factory: &dyn StoreFactory
 }
 
 fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
-    factory: &dyn StoreFactory,
+    factory: &dyn StoreFactory<SessionRecord>,
 ) {
     let raw = factory.fresh();
     let table = Arc::new(CountingTable::new(raw.clone()));
@@ -1013,7 +878,9 @@ fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
     assert_eq!(raw2.get(&s_exp.id).unwrap(), None);
 }
 
-fn a_new_session_stands_when_the_old_ones_cannot_be_trimmed(factory: &dyn StoreFactory) {
+fn a_new_session_stands_when_the_old_ones_cannot_be_trimmed(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
     let table = Arc::new(CountingTable::new(factory.fresh()));
     let now = Arc::new(AtomicI64::new(START));
     let limits = SessionLimits::default().per_person(Some(1));
@@ -1040,7 +907,7 @@ fn a_new_session_stands_when_the_old_ones_cannot_be_trimmed(factory: &dyn StoreF
     }
 }
 
-fn a_limit_of_no_seconds_is_refused(factory: &dyn StoreFactory) {
+fn a_limit_of_no_seconds_is_refused(factory: &dyn StoreFactory<SessionRecord>) {
     for limits in [
         SessionLimits::default().lasts_s(Some(0)),
         SessionLimits::default().idle_s(Some(0)),
@@ -1091,69 +958,14 @@ mod memory {
 #[cfg(feature = "db")]
 mod db {
     use std::borrow::Cow;
-    use std::sync::atomic::AtomicUsize;
 
     use coqui_access::guatiao::{FromValue, ToValue};
     use coqui_access_kit::Keyed;
-    use coqui_access_kit::db::{AccessTables, TableNames};
-    use coqui_db::records::{RecordSchema, Store};
-    use coqui_db::testing::TestSchema;
-    use coqui_db::{Location, Settings};
 
     use super::*;
+    use crate::support::db::DbFactory;
 
     const KIND: &str = "test:sessions";
-    const POSTGRES: &str = "COQUI_ACCESS_TEST_POSTGRES_URL";
-
-    struct DbFactory {
-        tables: AccessTables,
-        next_kind: AtomicUsize,
-        // Dropped after the store opened on it.
-        _place: Place,
-    }
-
-    enum Place {
-        Directory { _dir: tempfile::TempDir },
-        Schema { _schema: TestSchema },
-    }
-
-    impl DbFactory {
-        fn sqlite() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let location = Location::file(&dir.path().join("sessions.db"));
-            Self::open(location, Place::Directory { _dir: dir })
-        }
-
-        fn postgres() -> Self {
-            let server = std::env::var(POSTGRES)
-                .unwrap_or_else(|_| panic!("{POSTGRES} names no PostgreSQL server for this test"));
-            let schema = TestSchema::create(&server).unwrap();
-            Self::open(schema.location(), Place::Schema { _schema: schema })
-        }
-
-        fn open(location: Location, place: Place) -> Self {
-            let schema = AccessTables::declare(
-                RecordSchema::builder("session_test", 1),
-                &TableNames::default(),
-            )
-            .build()
-            .unwrap();
-            let store = Store::open(location, &schema, Settings::default()).unwrap();
-            Self {
-                tables: AccessTables::new(Arc::new(store), TableNames::default()),
-                next_kind: AtomicUsize::new(0),
-                _place: place,
-            }
-        }
-    }
-
-    impl StoreFactory for DbFactory {
-        fn fresh(&self) -> Arc<dyn Table<SessionRecord>> {
-            let n = self.next_kind.fetch_add(1, Ordering::SeqCst);
-            let kind: &'static str = Box::leak(format!("test:sessions:{n}").into_boxed_str());
-            Arc::new(self.tables.table::<SessionRecord>(kind))
-        }
-    }
 
     #[derive(Debug, Clone, PartialEq, Eq, ToValue, FromValue)]
     #[map(crate = ::coqui_access::guatiao)]
@@ -1172,11 +984,11 @@ mod db {
         }
     }
 
-    session_tests!([] DbFactory::sqlite());
+    session_tests!([] DbFactory::sqlite("session_test", "sessions.db", "test:sessions"));
 
     #[test]
     fn unreadable_session_and_remove_account_on_sqlite() {
-        let db = DbFactory::sqlite();
+        let db = DbFactory::sqlite("session_test", "sessions.db", "test:sessions");
         let table = Arc::new(db.tables.table::<SessionRecord>(KIND));
         let now = Arc::new(AtomicI64::new(START));
         let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
@@ -1242,7 +1054,7 @@ mod db {
 
         session_tests!(
             [#[ignore = "PostgreSQL: set COQUI_ACCESS_TEST_POSTGRES_URL and pass --ignored"]]
-            DbFactory::postgres()
+            DbFactory::postgres("session_test", "test:sessions")
         );
     }
 }
