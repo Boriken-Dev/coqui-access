@@ -20,16 +20,15 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Description, Lookup, PutOutcome,
     Verdict, Waiting, methods, takes,
 };
-use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
-    Keyed, MemoryTable, RecordLimits, Reloading, Sealable, SourceError, Table, check_keys, secret,
+    EnrolTarget, Keyed, MemoryTable, PutKind, RecordLimits, Reloading, Sealable, SourceError,
+    Table, TableChange, change_record, check_keys, check_put, claim_record, plan_enrol, secret,
     unix_now,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -101,6 +100,9 @@ pub struct TotpRecord {
     pub reset: bool,
     /// When an administrator last cleared the failure count, in seconds since the Unix epoch.
     pub unlocked_unix: Option<i64>,
+    /// Who the account belongs to, given by the host (`AccountPut::owner`). `None` for a
+    /// record made before owners existed, or by hand without one.
+    pub owner: Option<String>,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -110,6 +112,10 @@ fn is_zero(count: &u32) -> bool {
 impl Keyed for TotpRecord {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.owner.as_deref().unwrap_or(&self.name)))
     }
 }
 
@@ -129,6 +135,7 @@ impl fmt::Debug for TotpRecord {
         formatter
             .debug_struct("TotpRecord")
             .field("name", &"[REDACTED]")
+            .field("owner", &self.owner.as_ref().map(|_| "[REDACTED]"))
             .field("secret", &"[REDACTED]")
             .field("algorithm", &self.algorithm)
             .field("digits", &self.digits)
@@ -228,11 +235,17 @@ pub struct PendingTotp {
     pub codes: Vec<String>,
     /// When it was begun, in seconds since the Unix epoch.
     pub created_unix: i64,
+    /// Who the enrolment is for (`AccountPut::owner`).
+    pub owner: Option<String>,
 }
 
 impl Keyed for PendingTotp {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.owner.as_deref().unwrap_or(&self.name)))
     }
 }
 
@@ -248,6 +261,7 @@ impl fmt::Debug for PendingTotp {
         formatter
             .debug_struct("PendingTotp")
             .field("name", &"[REDACTED]")
+            .field("owner", &self.owner.as_ref().map(|_| "[REDACTED]"))
             .field("secret", &"[REDACTED]")
             .field("codes", &self.codes.len())
             .field("created_unix", &self.created_unix)
@@ -275,6 +289,7 @@ pub struct TotpBuilder {
     recovery_codes: u32,
     enrol_seconds: u32,
     max_records: usize,
+    owned_only: bool,
     limits: RecordLimits,
     lockout: Lockout,
     clock: Clock,
@@ -381,6 +396,13 @@ impl TotpBuilder {
         self
     }
 
+    /// Refuses codes for records without an [`owner`](TotpRecord::owner). Default false.
+    #[must_use]
+    pub fn owned_only(mut self, owned_only: bool) -> Self {
+        self.owned_only = owned_only;
+        self
+    }
+
     /// The clock, in seconds since the Unix epoch. Default the system's; a test supplies its
     /// own.
     #[must_use]
@@ -428,6 +450,7 @@ impl TotpBuilder {
             skew: self.skew,
             recovery_codes: self.recovery_codes,
             enrol_seconds: self.enrol_seconds,
+            owned_only: self.owned_only,
             lockout: self.lockout,
             clock: self.clock,
         })
@@ -467,6 +490,7 @@ pub struct TotpAccounts {
     skew: u32,
     recovery_codes: u32,
     enrol_seconds: u32,
+    owned_only: bool,
     lockout: Lockout,
     clock: Clock,
 }
@@ -519,6 +543,7 @@ impl TotpAccounts {
             recovery_codes: DEFAULT_RECOVERY_CODES,
             enrol_seconds: DEFAULT_ENROL_SECONDS,
             max_records: DEFAULT_MAX_RECORDS,
+            owned_only: false,
             limits: RecordLimits::DEFAULT,
             lockout: Lockout::DEFAULT,
             clock: Arc::new(unix_now),
@@ -543,6 +568,7 @@ impl TotpAccounts {
     fn judge(&self, record: &TotpRecord, presented: &str, recovery: bool, now: i64) -> Judged {
         if record.disabled
             || record.reset
+            || (self.owned_only && record.owner.is_none())
             || record.locked_until_unix.is_some_and(|until| now < until)
         {
             return Judged {
@@ -634,7 +660,7 @@ impl TotpAccounts {
                     return Ok((None, Verdict::Unknown));
                 };
                 let judged = self.judge(current, presented, recovery, now);
-                let verdict = verdict(judged.taken, &current.name);
+                let verdict = verdict(judged.taken, &current.name, current.owner.clone());
                 Ok((judged.next, verdict))
             })
             .map_err(|reason| reason.writing("one-time code table"))
@@ -647,16 +673,20 @@ impl TotpAccounts {
     /// is "could not find out"): the way out for an administrator whose sealing key is gone.
     fn administer(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
         let now = self.now();
-        let held = self.records.update_one(&account.name, |current| {
-            check_intent(account.intent, current.is_some())?;
-            let Some(current) = current else {
-                return Ok((None, false));
+        let held = self.records.change_with(|records| {
+            let current = match change_record(records, account, |held| held.owner.as_deref()) {
+                Ok(record) => record,
+                Err(SourceError::Missing) => return Ok((TableChange::none(), false)),
+                Err(other) => return Err(other),
             };
-            Ok((Some(administered(current.clone(), account, now)), true))
+            Ok((
+                TableChange::put_one(administered(current.clone(), account, now)),
+                true,
+            ))
         });
         let found = match held {
             // One write, so the person is never seen without a record between the two.
-            Err(SourceError::Unreadable) if account.reset => self
+            Err(SourceError::Unreadable) if account.reset && account.owner.is_none() => self
                 .records
                 .replace(administered(self.lost(&account.name), account, now))
                 .map(|()| true),
@@ -683,15 +713,19 @@ impl TotpAccounts {
             locked_until_unix: None,
             reset: true,
             unlocked_unix: None,
+            owner: None,
         }
     }
 
-    /// After an administrator's change: a reset takes any enrolment waiting away too.
+    /// After an administrator's change: a reset takes any matching enrolment waiting away too.
     fn reset_pending(
         &self,
         account: &AccountPut,
         found: bool,
     ) -> Result<PutOutcome, ProviderError> {
+        if !found {
+            return Err(ProviderError::not_found("there is no such account"));
+        }
         if account.reset {
             // An enrolment begun before the reset would let the person set the factor up
             // again without an administrator.
@@ -699,28 +733,34 @@ impl TotpAccounts {
                 .remove(&account.name)
                 .map_err(|reason| reason.writing("one-time code table"))?;
         }
-        if found {
-            Ok(PutOutcome::default())
-        } else {
-            Err(ProviderError::not_found("there is no such account"))
-        }
+        Ok(PutOutcome::default())
     }
 
     fn begin(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
         // A factor held that cannot be read is never replaced, proved or not: could not find
-        // out. Confirming checks the intent again, in the write that makes the account.
-        let (held, enrolled) = self
+        // out; nothing in `records` changes here, so another owner's gone record or a reset
+        // mark stays intact until confirmation.
+        let reset_existing = self
             .records
             .read(|records| {
-                let record = records.key(&account.name)?;
-                Ok((record.is_some(), record.is_some_and(|record| !record.reset)))
+                let target = plan_enrol(
+                    records,
+                    account,
+                    |held| held.owner.as_deref(),
+                    |held| held.disabled,
+                )?;
+                Ok(match target {
+                    EnrolTarget::Existing { record, .. } => Some(record.reset),
+                    EnrolTarget::Fresh => None,
+                })
             })
-            .map_err(|reason| reason.reading("one-time code table"))?;
-        check_intent(account.intent, held)
             .map_err(|reason| reason.writing("one-time code table"))?;
         // Confirming replaces the factor the person holds, so beginning that replacement is
         // for a caller that has checked the current one.
-        if enrolled && !account.proved_current {
+        if let Some(reset) = reset_existing
+            && !reset
+            && !account.proved_current
+        {
             return Err(ProviderError::bad_value(
                 "replacing the one-time code secret needs the caller to prove the current one first",
             ));
@@ -754,6 +794,7 @@ impl TotpAccounts {
             period: self.period,
             codes,
             created_unix: self.now(),
+            owner: account.owner.clone(),
         };
         let link = self.link(label.as_deref().unwrap_or(&account.name), &entry);
         self.pending
@@ -765,24 +806,24 @@ impl TotpAccounts {
         })
     }
 
-    fn confirm(
-        &self,
-        name: &str,
-        code: &str,
-        intent: Option<PutIntent>,
-    ) -> Result<PutOutcome, ProviderError> {
+    fn confirm(&self, account: &AccountPut, code: &str) -> Result<PutOutcome, ProviderError> {
         // A factor held that cannot be read is never replaced: could not find out.
         self.records
-            .read(|records| records.key(name).map(|_| ()))
+            .get(&account.name)
             .map_err(|reason| reason.reading("one-time code table"))?;
         let entry = self
             .pending
-            .read(|entries| Ok(entries.key(name)?.cloned()))
+            .read(|entries| Ok(entries.key(&account.name)?.cloned()))
             .map_err(|reason| reason.reading("one-time code table"))?
             .ok_or_else(|| ProviderError::not_found("no enrolment is waiting for that account"))?;
+        if entry.owner != account.owner {
+            return Err(ProviderError::not_found(
+                "no enrolment is waiting for that account",
+            ));
+        }
         let now = self.now();
         if now.saturating_sub(entry.created_unix) > i64::from(self.enrol_seconds) {
-            let _ = self.pending.remove(name);
+            let _ = self.pending.remove(&account.name);
             return Err(ProviderError::bad_value("the enrolment has expired"));
         }
         let (Some(check), Some(key)) = (
@@ -796,31 +837,41 @@ impl TotpAccounts {
         let Some(step) = verify(check, &key, code, now, None) else {
             return Err(ProviderError::bad_value("that code is not right"));
         };
-        let record = TotpRecord {
-            name: entry.name.clone(),
-            label: entry.label.clone(),
-            secret: entry.secret.clone(),
-            algorithm: entry.algorithm.clone(),
-            digits: entry.digits,
-            period: entry.period,
-            // The code that proved the secret is spent.
-            last_step: Some(step),
-            codes: entry.codes.clone(),
-            disabled: false,
-            made_unix: Some(now),
-            failures: 0,
-            locked_until_unix: None,
-            reset: false,
-            unlocked_unix: None,
-        };
         self.records
-            .put_with(|records| {
-                check_intent(intent, records.key(name)?.is_some())?;
-                Ok((record, ()))
+            .change_with(|records| {
+                let target = plan_enrol(
+                    records,
+                    account,
+                    |held| held.owner.as_deref(),
+                    |held| held.disabled,
+                )?;
+                let remove = match &target {
+                    EnrolTarget::Fresh => Vec::new(),
+                    EnrolTarget::Existing { remove, .. } => remove.clone(),
+                };
+                let record = TotpRecord {
+                    name: entry.name.clone(),
+                    label: entry.label.clone(),
+                    secret: entry.secret.clone(),
+                    algorithm: entry.algorithm.clone(),
+                    digits: entry.digits,
+                    period: entry.period,
+                    // The code that proved the secret is spent.
+                    last_step: Some(step),
+                    codes: entry.codes.clone(),
+                    disabled: false,
+                    made_unix: Some(now),
+                    failures: 0,
+                    locked_until_unix: None,
+                    reset: false,
+                    unlocked_unix: None,
+                    owner: account.owner.clone(),
+                };
+                Ok((TableChange::replace_with(remove, vec![record]), ()))
             })
             .map_err(|reason| reason.writing("one-time code table"))?;
         self.pending
-            .remove(name)
+            .remove(&account.name)
             .map_err(|reason| reason.writing("one-time code table"))?;
         Ok(PutOutcome::default())
     }
@@ -858,12 +909,13 @@ const LINK: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-fn verdict(taken: bool, name: &str) -> Verdict {
+fn verdict(taken: bool, name: &str, owner: Option<String>) -> Verdict {
     if taken {
         Verdict::Valid(Lookup {
             by: "id".to_owned(),
             value: name.to_owned(),
-            claims: None,
+            owner,
+            ..Lookup::default()
         })
     } else {
         Verdict::Invalid
@@ -955,6 +1007,7 @@ impl Accounts for TotpAccounts {
                         expires_unix: None,
                         reset: record.reset.then_some(true),
                         unlocked_unix: record.unlocked_unix,
+                        owner: record.owner.clone(),
                         ..AccountInfo::default()
                     })
                     .chain(records.unreadable().iter().map(AccountInfo::unreadable_at))
@@ -987,6 +1040,31 @@ impl Accounts for TotpAccounts {
                 "one-time code accounts have no groups and do not expire",
             ));
         }
+        let kind = if account.claim {
+            PutKind::Claim
+        } else if account.reset
+            || account.unlock
+            || (account.secret.is_none() && account.disabled.is_some())
+        {
+            PutKind::Change
+        } else {
+            PutKind::Enrol
+        };
+        check_put(&account, kind, self.limits.field_bytes.or_max())?;
+        if kind == PutKind::Claim {
+            return self
+                .records
+                .change_with(|records| {
+                    let change = claim_record(
+                        records,
+                        &account,
+                        |held| held.owner.as_deref(),
+                        |held, owner| held.owner = Some(owner),
+                    )?;
+                    Ok((change, PutOutcome::default()))
+                })
+                .map_err(|reason| reason.writing("one-time code table"));
+        }
         if account.reset || account.unlock {
             if account.secret.is_some() {
                 return Err(ProviderError::bad_value(
@@ -996,26 +1074,17 @@ impl Accounts for TotpAccounts {
             return self.administer(&account);
         }
         match (&account.secret, account.disabled) {
-            (Some(code), _) => self.confirm(&account.name, code, account.intent),
+            (Some(code), _) => self.confirm(&account, code),
             (None, Some(disabled)) => {
-                let known = self
-                    .records
-                    .read(|records| Ok(records.key(&account.name)?.is_some()))
-                    .map_err(|reason| reason.reading("one-time code table"))?;
-                if !known {
-                    return Err(ProviderError::not_found("there is no such account"));
-                }
                 self.records
-                    .put_with(|records| {
-                        let current = records.key(&account.name)?;
-                        check_intent(account.intent, current.is_some())?;
-                        let mut next = current
-                            .cloned()
-                            .ok_or_else(|| SourceError::invalid("the account is gone"))?;
+                    .change_with(|records| {
+                        let current =
+                            change_record(records, &account, |held| held.owner.as_deref())?;
+                        let mut next = current.clone();
                         next.disabled = disabled;
                         next.failures = 0;
                         next.locked_until_unix = None;
-                        Ok((next, ()))
+                        Ok((TableChange::put_one(next), ()))
                     })
                     .map_err(|reason| reason.writing("one-time code table"))?;
                 Ok(PutOutcome::default())
@@ -1077,7 +1146,11 @@ fn validate(records: &[TotpRecord], max: usize, limits: &RecordLimits) -> Result
             && record
                 .label
                 .as_deref()
-                .is_none_or(|label| limits.allows_display_name(label));
+                .is_none_or(|label| limits.allows_display_name(label))
+            && record
+                .owner
+                .as_deref()
+                .is_none_or(|owner| !owner.is_empty() && !owner.contains('\0'));
         if !valid {
             return Err(SourceError::invalid("an account entry is invalid"));
         }
@@ -1097,7 +1170,11 @@ fn validate_pending(
             && (6..=8).contains(&entry.digits)
             && entry.period >= 1
             && unbase32(&entry.secret).is_some_and(|key| !key.is_empty())
-            && entry.codes.iter().all(|code| secret::is_hash(code));
+            && entry.codes.iter().all(|code| secret::is_hash(code))
+            && entry
+                .owner
+                .as_deref()
+                .is_none_or(|owner| !owner.is_empty() && !owner.contains('\0'));
         if !valid {
             return Err(SourceError::invalid("an enrolment entry is invalid"));
         }
