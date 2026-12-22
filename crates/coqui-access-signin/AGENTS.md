@@ -126,6 +126,37 @@ pub fn unreadable(accounts: &dyn Accounts) -> Result<Vec<String>, ProviderError>
   `unreadable` and show them to an administrator.
 - It reads the whole listing: ask it off an async runtime's threads.
 
+## What a sign-in may use now, and why a step was refused
+
+```rust
+pub struct Offered { pub methods: Vec<String>, pub next: bool, pub ends_in_s: Option<u64>,
+                     pub setup: Option<Setup>, pub certificate: Option<bool> }
+    // non_exhaustive; guatiao ToValue/FromValue/Schema; an absent `ends_in_s`, `setup`, `certificate` is None
+pub enum Setup { Allowed, Administrator }          // "allowed", "administrator"
+impl Offered {
+    pub fn first(decision: &SignInDecision, usable: impl Fn(&Offer) -> bool) -> Self;
+    pub fn next(offers: &[Offer], ends: i64, now: i64, usable: impl Fn(&Offer) -> bool) -> Self;   // from `flow::Next::More`
+    pub fn certificate(self, carried: Option<bool>) -> Self;
+    pub fn setup(self, enrolment: Enrolment, may_enrol_first: bool) -> Self;
+}
+pub enum Refusal { Failed, Ended, NotOffered, TooManyAttempts, Unavailable,
+                   NoCertificate, CertificateExpired, CertificateNotEnrolled, Disabled }
+    // exhaustive, Copy; Refusal::ALL; as_str; parse(&str) -> Option<Self> (None for another word);
+    // a guatiao value is the same snake_case text
+```
+
+- `methods` keeps the decision's order, each once; `usable` leaves out what the host cannot do now. `next` is false for
+  `first`, true for `next`; `ends_in_s` is `ends - now` in seconds, 0 when past, only for a waiting sign-in.
+- `setup` asks nothing: it takes the `Enrolment` and whether `enrol_first` is allowed. `NotEnrolled` is `Allowed` with
+  leave and `Administrator` without; `Reset` is `Administrator`; `Enrolled` and `CannotTell` say nothing. It says nothing
+  unless `totp` is among the methods.
+- `certificate` is for a host that can tell whether the request carried one; `None` otherwise.
+- JSON: `{"methods":["totp"],"next":true,"ends_in_s":30,"setup":"allowed","certificate":true}`; the optional keys are
+  absent when `None`.
+- `Refusal::Failed` is one answer for a wrong password, a wrong code, an unknown name and somebody else's credential;
+  the others say nothing an account's owner does not know already. `Disabled` is given only after a right credential.
+  `Ended`: the waiting sign-in is gone, begin again. `Unavailable`: try again, keep the step.
+
 ## Provider (`coqui_signin_rules`)
 
 Id `coqui_signin_rules`, name `Sign-in rules`, kind `SignInPolicy`, config `Described<SignInConfig>`.
