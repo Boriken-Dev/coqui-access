@@ -29,6 +29,7 @@ use coqui_access::{
     Person, PutOutcome, Verdict, Waiting, takes,
 };
 use coqui_access_kit::pick::Pick;
+use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
 };
@@ -731,6 +732,8 @@ impl Accounts for MtlsAccounts {
         let accepted = self
             .peers
             .put_with(|records| {
+                let held = records.iter().any(|peer| peer.name == account.name);
+                check_intent(account.intent, held)?;
                 if let Some(Change::Add(pin)) = &change {
                     let normal = pin
                         .normal()
@@ -958,6 +961,55 @@ mod tests {
 
     fn fingerprint() -> PeerId {
         Identity::generate().unwrap().fingerprint()
+    }
+
+    #[test]
+    fn create_of_a_held_name_re_keys_nothing_and_change_of_a_missing_one_makes_nothing() {
+        use coqui_access::PutIntent;
+
+        let table = Arc::new(MemoryTable::new());
+        let peers = MtlsAccounts::builder()
+            .table(table.clone())
+            .build()
+            .unwrap();
+        let first = fingerprint();
+        let put = |name: &str, pin: &PeerId, intent| AccountPut {
+            name: name.to_owned(),
+            secret: Some(pin.to_string()),
+            intent: Some(intent),
+            ..AccountPut::default()
+        };
+        peers.put(put("site-a", &first, PutIntent::Create)).unwrap();
+        let before = table.load().unwrap().revision;
+        let second = fingerprint();
+        let refused = peers
+            .put(put("site-a", &second, PutIntent::Create))
+            .unwrap_err();
+        assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+        assert_eq!(table.load().unwrap().revision, before, "nothing written");
+        assert_eq!(
+            peers
+                .authenticate(attempt(Some(&second.to_string())))
+                .unwrap(),
+            Verdict::Unknown
+        );
+        let refused = peers
+            .put(put("site-b", &second, PutIntent::Change))
+            .unwrap_err();
+        assert_eq!(
+            refused.status,
+            coqui_access::guatiao::Status::GUATIAO_ERR_NOT_FOUND
+        );
+        assert_eq!(table.load().unwrap().revision, before, "nothing made");
+        peers
+            .put(put("site-a", &second, PutIntent::Change))
+            .unwrap();
+        assert!(matches!(
+            peers
+                .authenticate(attempt(Some(&second.to_string())))
+                .unwrap(),
+            Verdict::Valid(_)
+        ));
     }
 
     #[test]

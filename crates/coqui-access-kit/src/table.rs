@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 
 /// Why a table could not answer. Messages never contain record contents or secrets.
@@ -23,6 +24,11 @@ pub enum SourceError {
     Invalid(String),
     /// The table could not be reached or read.
     Unavailable(String),
+    /// The key is held already: [`Table::put_new`] of a key the table holds, a record of
+    /// another kind holding the name, or a record that cannot be read.
+    Taken,
+    /// There is no record to change.
+    Missing,
 }
 
 impl SourceError {
@@ -45,13 +51,18 @@ impl SourceError {
 
     /// What a provider answers when `table` refused a change, or could not be opened from a
     /// configuration: [`ReadOnly`](SourceError::ReadOnly) is `GUATIAO_ERR_UNSUPPORTED`,
-    /// [`Invalid`](SourceError::Invalid) `GUATIAO_ERR_BAD_VALUE`, anything else
-    /// `GUATIAO_ERR_INTERNAL`. The message is `<table>: <reason>`.
+    /// [`Invalid`](SourceError::Invalid) `GUATIAO_ERR_BAD_VALUE`,
+    /// [`Taken`](SourceError::Taken) [`coqui_access::error::taken`],
+    /// [`Missing`](SourceError::Missing) `GUATIAO_ERR_NOT_FOUND`, anything else
+    /// `GUATIAO_ERR_INTERNAL`. The message is `<table>: <reason>`, but for `Taken`, whose
+    /// message is fixed so [`coqui_access::error::is_taken`] tells it.
     pub fn writing(&self, table: &str) -> ProviderError {
         let message = format!("{table}: {self}");
         match self {
             Self::ReadOnly => ProviderError::unsupported(&message),
             Self::Invalid(_) => ProviderError::bad_value(&message),
+            Self::Taken => coqui_access::error::taken(),
+            Self::Missing => ProviderError::not_found(&message),
             Self::Unavailable(_) => ProviderError::internal(&message),
         }
     }
@@ -61,6 +72,8 @@ impl fmt::Display for SourceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ReadOnly => formatter.write_str("the table is read only"),
+            Self::Taken => formatter.write_str("the key is held already"),
+            Self::Missing => formatter.write_str("there is no such record"),
             Self::Invalid(reason) | Self::Unavailable(reason) => formatter.write_str(reason),
         }
     }
@@ -100,12 +113,20 @@ pub struct Snapshot<T> {
     pub revision: Revision,
     /// The records.
     pub records: Vec<T>,
+    /// The keys of records the table holds and could not read or open, left out of
+    /// `records`. Such a record fails a [`Table::get`] of its own key only and is never
+    /// written over. Empty for a table that reads all or nothing.
+    pub unreadable: Vec<String>,
 }
 
 impl<T> Snapshot<T> {
-    /// A snapshot of `records` at `revision`.
+    /// A snapshot of `records` at `revision`, every record read.
     pub fn new(revision: Revision, records: Vec<T>) -> Self {
-        Self { revision, records }
+        Self {
+            revision,
+            records,
+            unreadable: Vec::new(),
+        }
     }
 }
 
@@ -149,6 +170,30 @@ pub trait Table<T>: Send + Sync {
     fn put(&self, record: T) -> Result<(), SourceError> {
         let _ = record;
         Err(SourceError::ReadOnly)
+    }
+
+    /// Adds `record`, which must be new: [`SourceError::Taken`] when its key is held, by a
+    /// record or by one the table cannot read, and then nothing is written.
+    ///
+    /// The default is [`update_one`](Table::update_one), refusing when there is a record, so
+    /// it is as atomic as the table's `update_one`.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::Taken`]; else as [`update_one`](Table::update_one).
+    fn put_new(&self, record: T) -> Result<(), SourceError>
+    where
+        T: Keyed,
+    {
+        let key = record.key().into_owned();
+        let mut record = Some(record);
+        self.update_one(&key, &mut |current| match current {
+            Some(_) => Err(SourceError::Taken),
+            None => record
+                .take()
+                .map(Some)
+                .ok_or_else(|| SourceError::invalid("the table asked twice")),
+        })
     }
 
     /// Removes the record with this key; `true` when there was one.
@@ -545,6 +590,22 @@ pub fn unix_now() -> i64 {
         .unwrap_or_default()
 }
 
+/// Whether a put meant as `intent` may go on, the account it names being `held` or not:
+/// [`SourceError::Taken`] for [`PutIntent::Create`] of a held one, [`SourceError::Missing`] for
+/// [`PutIntent::Change`] of none. A provider calls it where it reads the account under the
+/// table's lock, so the answer holds for the write.
+///
+/// # Errors
+///
+/// As above.
+pub fn check_intent(intent: Option<PutIntent>, held: bool) -> Result<(), SourceError> {
+    match (intent, held) {
+        (Some(PutIntent::Create), true) => Err(SourceError::Taken),
+        (Some(PutIntent::Change), false) => Err(SourceError::Missing),
+        _ => Ok(()),
+    }
+}
+
 /// Checks that no key is used twice and that there are at most `max` records. A provider's
 /// own validation calls this first.
 ///
@@ -696,6 +757,57 @@ mod tests {
         assert_eq!(invalid.writing("t").status, Status::GUATIAO_ERR_BAD_VALUE);
         assert_eq!(gone.writing("t").status, Status::GUATIAO_ERR_INTERNAL);
         assert_eq!(&*invalid.writing("t").message, "t: a record is duplicated");
+    }
+
+    #[test]
+    fn put_new_adds_a_new_key_and_never_replaces_a_held_one() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Held(&'static str, u8);
+        impl Keyed for Held {
+            fn key(&self) -> Cow<'_, str> {
+                Cow::Borrowed(self.0)
+            }
+        }
+        let table = MemoryTable::from_records([Held("a", 1)]);
+        assert_eq!(table.put_new(Held("a", 2)), Err(SourceError::Taken));
+        assert_eq!(table.get("a").unwrap(), Some(Held("a", 1)));
+        let before = table.load().unwrap().revision;
+        table.put_new(Held("b", 1)).unwrap();
+        assert_eq!(table.get("b").unwrap(), Some(Held("b", 1)));
+        assert_ne!(table.load().unwrap().revision, before);
+
+        // The default, through `update` and `put`, refuses the same way.
+        struct Plain(MemoryTable<Held>);
+        impl Table<Held> for Plain {
+            fn load(&self) -> Result<Snapshot<Held>, SourceError> {
+                self.0.load()
+            }
+            fn put(&self, record: Held) -> Result<(), SourceError> {
+                self.0.put(record)
+            }
+        }
+        let plain = Plain(MemoryTable::from_records([Held("a", 1)]));
+        assert_eq!(plain.put_new(Held("a", 2)), Err(SourceError::Taken));
+        plain.put_new(Held("c", 3)).unwrap();
+        assert_eq!(plain.load().unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn a_taken_key_and_a_missing_record_are_the_refusals_a_host_acts_on() {
+        use coqui_access::guatiao::Status;
+
+        let taken = SourceError::Taken.writing("key table");
+        assert!(coqui_access::error::is_taken(&taken));
+        let missing = SourceError::Missing.writing("key table");
+        assert_eq!(missing.status, Status::GUATIAO_ERR_NOT_FOUND);
+        assert_eq!(
+            SourceError::Taken.reading("t").status,
+            Status::GUATIAO_ERR_INTERNAL
+        );
+        assert_eq!(
+            SourceError::Missing.reading("t").status,
+            Status::GUATIAO_ERR_INTERNAL
+        );
     }
 
     #[test]

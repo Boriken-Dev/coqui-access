@@ -85,6 +85,10 @@ impl Accounts for TotpAccounts { /* accounts, put, remove, waiting */ }
 
 ## Enrolling (`Accounts::put`)
 
+- `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
+  it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's
+  lock (`check_intent`), so two creates of one name make one account. An account is held
+  from its confirmation (or a reset mark) on; beginning checks too, and confirming checks again.
 - No `secret` and no `disabled`: begins an enrolment for `name`, replacing one already waiting. 20
   random bytes, `recovery_codes` recovery codes; answers `PutOutcome { secret: the otpauth link,
   codes }` once. Nothing is a factor yet. The link is

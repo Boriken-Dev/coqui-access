@@ -105,6 +105,9 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
   source and the total, and two racing providers cannot both take the last place. `Accounts::waiting` lists them newest first with
   `shown` in canonical `sha256:<hex>` form. A waiting table that cannot be read or written
   means nobody waits; the peer is never told.
+- `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
+  it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's
+  lock (`check_intent`), so two creates of one name make one account.
 - `put`: `secret` is a pin and is required for a new peer: a SHA-256 certificate fingerprint (any
   spelling) or `key:sha256:<hex>` for a public key. For an existing name it is one more pin (up
   to `max_pins`; saying one the peer holds changes nothing). `remove:` before a pin takes that

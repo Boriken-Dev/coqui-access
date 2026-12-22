@@ -55,6 +55,9 @@ with `PasswordHasher::hash`.
   password, an existing one keeps its hash unless a password is given; `groups` and
   `disabled` change those fields; `expires_unix` is refused. A new account gets a random id.
   Writing needs a writable table; a read-only one answers `GUATIAO_ERR_UNSUPPORTED`.
+- `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
+  it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's
+  lock (`check_intent`), so two creates of one name make one account.
 
 ## Errors
 

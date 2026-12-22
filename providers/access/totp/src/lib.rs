@@ -20,12 +20,14 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Description, Lookup, PutOutcome,
     Verdict, Waiting, methods, takes,
 };
+use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
 };
@@ -605,6 +607,7 @@ impl TotpAccounts {
         let found = self
             .records
             .update_one(&account.name, |current| {
+                check_intent(account.intent, current.is_some())?;
                 let Some(current) = current else {
                     return Ok((None, false));
                 };
@@ -643,6 +646,15 @@ impl TotpAccounts {
     }
 
     fn begin(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
+        if account.intent.is_some() {
+            // Confirming checks again, in the write that makes the account.
+            let held = self
+                .records
+                .read(|records| records.iter().any(|record| record.name == account.name))
+                .map_err(|reason| reason.reading("one-time code table"))?;
+            check_intent(account.intent, held)
+                .map_err(|reason| reason.writing("one-time code table"))?;
+        }
         // Confirming replaces the factor the person holds, so beginning that replacement is
         // for a caller that has checked the current one.
         if !account.proved_current {
@@ -700,7 +712,12 @@ impl TotpAccounts {
         })
     }
 
-    fn confirm(&self, name: &str, code: &str) -> Result<PutOutcome, ProviderError> {
+    fn confirm(
+        &self,
+        name: &str,
+        code: &str,
+        intent: Option<PutIntent>,
+    ) -> Result<PutOutcome, ProviderError> {
         let entry = self
             .pending
             .read(|entries| entries.iter().find(|entry| entry.name == name).cloned())
@@ -740,7 +757,10 @@ impl TotpAccounts {
             unlocked_unix: None,
         };
         self.records
-            .put_with(|_| Ok((record, ())))
+            .put_with(|records| {
+                check_intent(intent, records.iter().any(|record| record.name == name))?;
+                Ok((record, ()))
+            })
             .map_err(|reason| reason.writing("one-time code table"))?;
         self.pending
             .remove(name)
@@ -915,7 +935,7 @@ impl Accounts for TotpAccounts {
             return self.administer(&account);
         }
         match (&account.secret, account.disabled) {
-            (Some(code), _) => self.confirm(&account.name, code),
+            (Some(code), _) => self.confirm(&account.name, code, account.intent),
             (None, Some(disabled)) => {
                 let known = self
                     .records
@@ -926,9 +946,9 @@ impl Accounts for TotpAccounts {
                 }
                 self.records
                     .put_with(|records| {
-                        let mut next = records
-                            .iter()
-                            .find(|record| record.name == account.name)
+                        let current = records.iter().find(|record| record.name == account.name);
+                        check_intent(account.intent, current.is_some())?;
+                        let mut next = current
                             .cloned()
                             .ok_or_else(|| SourceError::invalid("the account is gone"))?;
                         next.disabled = disabled;

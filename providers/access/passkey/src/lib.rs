@@ -24,10 +24,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Directory, Limit, Person, PutOutcome, Waiting,
 };
+use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
 };
@@ -692,6 +694,9 @@ impl Passkeys {
             .accounts
             .get(&account.name)
             .map_err(|reason| reason.reading("passkey table"))?;
+        // Confirming checks again, in the write that makes the account.
+        check_intent(account.intent, held.is_some())
+            .map_err(|reason| reason.writing("passkey table"))?;
         let (id, exclude) = match &held {
             Some(held) => (
                 held.id.clone(),
@@ -798,7 +803,9 @@ impl Passkeys {
                 {
                     return Err(SourceError::invalid("that passkey is already registered"));
                 }
-                let mut next = match records.iter().find(|held| held.name == entry.name) {
+                let current = records.iter().find(|held| held.name == entry.name);
+                check_intent(account.intent, current.is_some())?;
+                let mut next = match current {
                     Some(held) if held.id != entry.id => {
                         return Err(SourceError::invalid(
                             "the account changed since the registration began",
@@ -835,7 +842,7 @@ impl Passkeys {
         {
             return Err(ProviderError::bad_value("those groups are not valid"));
         }
-        self.edit(&account.name, |held| {
+        self.edit(&account.name, account.intent, |held| {
             if let Some(disabled) = account.disabled {
                 held.disabled = disabled;
             }
@@ -851,11 +858,13 @@ impl Passkeys {
     fn edit(
         &self,
         name: &str,
+        intent: Option<PutIntent>,
         change: impl FnOnce(&mut PasskeyAccount) -> Result<(), SourceError>,
     ) -> Result<PutOutcome, ProviderError> {
         let found = self
             .accounts
             .update_one(name, |current| {
+                check_intent(intent, current.is_some())?;
                 let Some(current) = current else {
                     return Ok((None, false));
                 };
@@ -874,11 +883,19 @@ impl Passkeys {
     /// An administrator's reset: every passkey and any registration waiting go; the account
     /// stays, so its id and groups do.
     fn reset(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
+        if account.intent.is_some() {
+            let held = self
+                .accounts
+                .get(&account.name)
+                .map_err(|reason| reason.reading("passkey table"))?
+                .is_some();
+            check_intent(account.intent, held).map_err(|reason| reason.writing("passkey table"))?;
+        }
         let waiting = self
             .pending
             .remove(&account.name)
             .map_err(|reason| reason.writing("passkey table"))?;
-        match self.edit(&account.name, |held| {
+        match self.edit(&account.name, account.intent, |held| {
             held.credentials.clear();
             Ok(())
         }) {
@@ -893,8 +910,13 @@ impl Passkeys {
     }
 
     /// Takes one passkey away.
-    fn remove_credential(&self, name: &str, id: &str) -> Result<PutOutcome, ProviderError> {
-        self.edit(name, |held| {
+    fn remove_credential(
+        &self,
+        name: &str,
+        intent: Option<PutIntent>,
+        id: &str,
+    ) -> Result<PutOutcome, ProviderError> {
+        self.edit(name, intent, |held| {
             let before = held.credentials.len();
             held.credentials.retain(|credential| credential.id != id);
             if held.credentials.len() == before {
@@ -916,7 +938,7 @@ impl Passkeys {
         if !self.limits.allows_display_name(&label) {
             return Err(ProviderError::bad_value("that label is not valid"));
         }
-        self.edit(&account.name, |held| {
+        self.edit(&account.name, account.intent, |held| {
             let Some(credential) = held
                 .credentials
                 .iter_mut()
@@ -983,7 +1005,7 @@ impl Accounts for Passkeys {
             Some(text) if text.starts_with('{') => self.confirm(&account, text),
             Some(text) => {
                 if let Some(id) = text.strip_prefix("remove:") {
-                    self.remove_credential(&account.name, id)
+                    self.remove_credential(&account.name, account.intent, id)
                 } else if let Some(id) = text.strip_prefix("label:") {
                     self.label_credential(&account, id)
                 } else {
@@ -994,7 +1016,7 @@ impl Accounts for Passkeys {
             }
             None if account.disabled.is_some() || account.groups.is_some() => self.change(&account),
             // An unlock has nothing to clear; it must not begin a registration.
-            None if account.unlock => self.edit(&account.name, |_| Ok(())),
+            None if account.unlock => self.edit(&account.name, account.intent, |_| Ok(())),
             None => self.begin(&account),
         }
     }

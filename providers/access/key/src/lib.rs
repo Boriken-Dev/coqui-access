@@ -19,6 +19,7 @@ use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Description, Directory, Lookup,
     Person, PutOutcome, Verdict, takes,
 };
+use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     KeyHash, Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys,
     generate_key, is_key_hash, secret, unix_now, verify_key,
@@ -365,6 +366,7 @@ impl Accounts for Keys {
         self.keys
             .put_with(|records| {
                 let existing = records.iter().find(|record| record.name == account.name);
+                check_intent(account.intent, existing.is_some())?;
                 let mut record = match existing {
                     Some(record) => record.clone(),
                     None => KeyRecord::new(
@@ -456,6 +458,46 @@ mod tests {
 
     fn keys_over(table: Arc<MemoryTable<KeyRecord>>) -> Keys {
         Keys::builder().table(table).build().unwrap()
+    }
+
+    #[test]
+    fn create_of_a_held_name_re_keys_nothing_and_change_of_a_missing_one_makes_nothing() {
+        use coqui_access::PutIntent;
+
+        let table = Arc::new(MemoryTable::new());
+        let keys = keys_over(table.clone());
+        let create = |name: &str| AccountPut {
+            intent: Some(PutIntent::Create),
+            ..named(name)
+        };
+        let key = keys.put(create("relay")).unwrap().secret.unwrap();
+        let before = table.load().unwrap().revision;
+        let refused = keys.put(create("relay")).unwrap_err();
+        assert!(coqui_access::error::is_taken(&refused), "{refused:?}");
+        assert_eq!(table.load().unwrap().revision, before, "nothing written");
+        assert!(matches!(
+            keys.authenticate(presented(&key)).unwrap(),
+            Verdict::Valid(_)
+        ));
+        let refused = keys
+            .put(AccountPut {
+                intent: Some(PutIntent::Change),
+                disabled: Some(true),
+                ..named("ghost")
+            })
+            .unwrap_err();
+        assert_eq!(
+            refused.status,
+            coqui_access::guatiao::Status::GUATIAO_ERR_NOT_FOUND
+        );
+        assert_eq!(table.load().unwrap().revision, before, "nothing made");
+        keys.put(AccountPut {
+            intent: Some(PutIntent::Change),
+            disabled: Some(true),
+            ..named("relay")
+        })
+        .unwrap();
+        assert_ne!(table.load().unwrap().revision, before);
     }
 
     #[test]

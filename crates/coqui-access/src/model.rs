@@ -392,6 +392,21 @@ pub struct AccountPut {
     /// failures refuses it as unsupported. Absent is false.
     #[map(default, skip_serializing_if = is_false)]
     pub unlock: bool,
+    /// Whether the put must make the account or must change one there is; absent is either.
+    /// A provider that cannot tell refuses an intent as unsupported, never ignores it.
+    pub intent: Option<PutIntent>,
+}
+
+/// What an [`AccountPut`] is meant to do with the name it gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ToValue, FromValue, Schema)]
+#[map(crate = ::guatiao, rename_all = "snake_case")]
+pub enum PutIntent {
+    /// Make a new account: a name already held is [`error::taken`](crate::error::taken), and
+    /// nothing of that account changes.
+    Create,
+    /// Change an account there is: a name nobody holds is `GUATIAO_ERR_NOT_FOUND`, and
+    /// nothing is made.
+    Change,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -411,6 +426,7 @@ impl fmt::Debug for AccountPut {
             .field("proved_current", &self.proved_current)
             .field("reset", &self.reset)
             .field("unlock", &self.unlock)
+            .field("intent", &self.intent)
             .finish()
     }
 }

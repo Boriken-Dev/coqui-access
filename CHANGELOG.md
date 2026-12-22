@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A put says whether it makes an account or changes one: `AccountPut::intent`.** `PutIntent::Create` of a name the provider
+  holds is `coqui_access::error::taken()` (a `bad_value` with a fixed message, told apart by `is_taken`) and re-keys nothing;
+  `PutIntent::Change` of a name it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing; absent is either, as before. The
+  key, password, mtls, totp and passkey providers check it where they read the account under the table's lock, so two creates of
+  one name make one account. In the kit: `SourceError::{Taken, Missing}` (mapped so by `writing`; `reading` stays internal),
+  `Table::put_new` (`Taken` when the key is held; by default through `update_one`), `check_intent`, and
+  `Snapshot::unreadable`, the keys of records a table holds and cannot read: such a record fails a `get` of its own key only, is
+  left out of a whole read and is never written over.
+
 - **`coqui_access_kit::secret::mac` and `verify_mac` keyed tags.** HMAC-SHA256 (RustCrypto `hmac`) under a key of any length over a
   domain, a zero byte and each part framed by its `u64` big-endian length; `verify_mac` compares in constant time and refuses a tag of
   another length. `MAC_BYTES` is 32.

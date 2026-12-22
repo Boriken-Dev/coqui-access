@@ -279,19 +279,21 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String>;
 ## Tables (`coqui_access_kit::table`)
 
 ```rust
-pub enum SourceError { ReadOnly, Invalid(String), Unavailable(String) }   // non_exhaustive, Error
+pub enum SourceError { ReadOnly, Invalid(String), Unavailable(String), Taken, Missing }   // non_exhaustive, Error
 impl SourceError {
     pub fn invalid(reason: impl Into<String>) -> Self; pub fn unavailable(reason: impl Into<String>) -> Self;
     pub fn reading(&self, table: &str) -> ProviderError;   // always GUATIAO_ERR_INTERNAL, "<table>: <reason>"
-    pub fn writing(&self, table: &str) -> ProviderError;   // ReadOnly UNSUPPORTED, Invalid BAD_VALUE, else INTERNAL
+    pub fn writing(&self, table: &str) -> ProviderError;   // ReadOnly UNSUPPORTED, Invalid BAD_VALUE, Taken error::taken(),
+                                                           // Missing NOT_FOUND, else INTERNAL
 }
 pub struct Revision;                    // Copy, Eq, Ord, Default; Revision::new(u64), .get()
 pub trait Keyed { fn key(&self) -> Cow<'_, str>; }   // borrowed when held as text, owned when written from a value
-pub struct Snapshot<T> { pub revision: Revision, pub records: Vec<T> }     // non_exhaustive; Snapshot::new
+pub struct Snapshot<T> { pub revision: Revision, pub records: Vec<T>, pub unreadable: Vec<String> }   // non_exhaustive; Snapshot::new (none unreadable)
 pub trait Table<T>: Send + Sync {
     fn load(&self) -> Result<Snapshot<T>, SourceError>;
     fn changes_since(&self, since: Revision) -> Result<Option<Snapshot<T>>, SourceError>;  // default: load + compare
     fn put(&self, record: T) -> Result<(), SourceError>;        // default Err(ReadOnly); same key replaces
+    fn put_new(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // Taken when the key is held; default: update_one
     fn remove(&self, key: &str) -> Result<bool, SourceError>;   // default Err(ReadOnly); true when it was there
     fn update(&self, make: &mut Update<'_, T>) -> Result<(), SourceError>;   // default: load, make, put
     fn get(&self, key: &str) -> Result<Option<T>, SourceError> where T: Keyed;   // default: load, find; override to read one record
@@ -315,6 +317,7 @@ impl<T: Keyed + Clone> Reloading<T> {
     pub fn remove(&self, key: &str) -> Result<bool, SourceError>;
 }
 pub fn check_keys<T: Keyed>(records: &[T], max: usize) -> Result<(), SourceError>;
+pub fn check_intent(intent: Option<PutIntent>, held: bool) -> Result<(), SourceError>;   // Create+held Taken, Change+none Missing
 pub fn check_field(value: &str, max_bytes: usize) -> bool;   // non-empty, <= max_bytes, no control characters
 pub fn unix_now() -> i64;                                    // whole seconds since the epoch; 0 before 1970
 ```
@@ -331,6 +334,14 @@ pub fn unix_now() -> i64;                                    // whole seconds si
   `put_with` is atomic across processes sharing the file; `MemoryTable::update` holds its own lock from the
   read to the write; a table that does not override `update` is atomic within the one `Reloading` only.
 - `check_keys` refuses more than `max` records or a repeated key; providers call it first.
+- `put_new` adds a record whose key nobody holds: `Taken` when one does, a record the table cannot read
+  included, and nothing is written. The default runs through `update_one`, so it is as atomic as that.
+- **Unreadable records.** A table that reads record by record (a database) lists in `Snapshot::unreadable` the keys
+  of records it holds and cannot read or open, and leaves them out of `records`: `get` of such a key is an error,
+  `get` of any other is not, `put_new` on it is `Taken`, and `put` and `update_one` on it are errors, so it is never
+  written over. A table that reads all or nothing (`MemoryTable`, `FileTable`) leaves it empty.
+- `check_intent` is what the providers' `put` calls under the table's lock for `AccountPut::intent`: `Taken` maps
+  through `writing` to `coqui_access::error::taken()` and `Missing` to `GUATIAO_ERR_NOT_FOUND`.
 - A provider maps a table error with `reading` where it only reads (a table it cannot read
   means "could not find out", never "no") and with `writing` where it puts, removes or opens
   a table from configuration.

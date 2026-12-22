@@ -16,6 +16,8 @@ the caller hands it.
 - **Tables** - `Table<T>` is the source of a provider's records. `MemoryTable` is built in
   code; a file with a codec, a SQL database or an HTTP API are tables the caller implements.
   `Reloading` caches the latest snapshot and follows `changes_since`.
+  `put_new` adds only a key nobody holds; a table that reads record by record lists the records it
+  cannot read in `Snapshot::unreadable` and never writes over them.
 - **Hashing** - `sha256:<hex>` or Argon2id, self-describing, constant-time verification.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
   constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).

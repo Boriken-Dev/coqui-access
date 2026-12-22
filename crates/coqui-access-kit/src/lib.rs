@@ -45,5 +45,5 @@ pub use hash::{
 pub use record::RecordLimits;
 pub use table::{
     Keyed, MemoryTable, Reloading, Revision, Snapshot, SourceError, Table, Update, UpdateOne,
-    check_field, check_keys, unix_now,
+    check_field, check_intent, check_keys, unix_now,
 };
