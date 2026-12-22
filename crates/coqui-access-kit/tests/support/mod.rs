@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use coqui_access_kit::{Keyed, MemoryTable, Revision, Snapshot, SourceError, Table, UpdateOne};
+use coqui_access_kit::{
+    Keyed, MemoryTable, Mutate, Revision, Snapshot, SourceError, Table, UpdateOne,
+};
 
 pub trait StoreFactory<R> {
     fn fresh(&self) -> Arc<dyn Table<R>>;
@@ -106,6 +108,12 @@ impl<R: Keyed + Clone + Send + 'static> Table<R> for CountingTable<R> {
         self.check_read()?;
         self.check_write()?;
         self.inner.update_one(key, make)
+    }
+
+    fn mutate(&self, make: &mut Mutate<'_, R>) -> Result<(), SourceError> {
+        self.check_read()?;
+        self.check_write()?;
+        self.inner.mutate(make)
     }
 
     fn get(&self, key: &str) -> Result<Option<R>, SourceError> {

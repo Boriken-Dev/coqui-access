@@ -11,8 +11,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
+use coqui_access::{AccountPut, PutIntent};
 
 /// Why a table could not answer. Messages never contain record contents or secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,16 @@ pub enum SourceError {
     /// The key is held already: [`Table::put_new`] of a key the table holds, a record of
     /// another kind holding the name, or a record that cannot be read.
     Taken,
+    /// Another account holds the credential, or a `claim` names another owner's record.
+    Others,
+    /// The account holds as many credentials as allowed.
+    Full,
+    /// An administrator disabled the account, so an enrolment of the same owner cannot add or
+    /// replace a credential.
+    Disabled,
+    /// Enrolling with an `owner` met an unowned record, or enrolling without an `owner` met
+    /// an owned record.
+    Unowned,
     /// There is no record to change.
     Missing,
     /// The record asked for, or one that may be it, is held and cannot be read or opened (its
@@ -48,26 +58,37 @@ impl SourceError {
 
     /// What a provider answers when `table` could not be read: always
     /// `GUATIAO_ERR_INTERNAL`, "could not find out", whatever the reason. The message is
-    /// `<table>: <reason>`.
+    /// `<table>: <reason>`, except [`Unreadable`](SourceError::Unreadable), whose message is
+    /// fixed so [`coqui_access::error::is_unreadable`] tells it.
     pub fn reading(&self, table: &str) -> ProviderError {
-        ProviderError::internal(&format!("{table}: {self}"))
+        match self {
+            Self::Unreadable => coqui_access::error::unreadable(),
+            other => ProviderError::internal(&format!("{table}: {other}")),
+        }
     }
 
     /// What a provider answers when `table` refused a change, or could not be opened from a
     /// configuration: [`ReadOnly`](SourceError::ReadOnly) is `GUATIAO_ERR_UNSUPPORTED`,
     /// [`Invalid`](SourceError::Invalid) `GUATIAO_ERR_BAD_VALUE`,
-    /// [`Taken`](SourceError::Taken) [`coqui_access::error::taken`],
-    /// [`Missing`](SourceError::Missing) `GUATIAO_ERR_NOT_FOUND`, anything else
-    /// ([`Unreadable`](SourceError::Unreadable) among them) `GUATIAO_ERR_INTERNAL`. The message is `<table>: <reason>`, but for `Taken`, whose
-    /// message is fixed so [`coqui_access::error::is_taken`] tells it.
+    /// [`Taken`](SourceError::Taken), [`Others`](SourceError::Others),
+    /// [`Full`](SourceError::Full), [`Disabled`](SourceError::Disabled),
+    /// [`Unowned`](SourceError::Unowned) and [`Unreadable`](SourceError::Unreadable) map to
+    /// their [`coqui_access::error`] helpers, [`Missing`](SourceError::Missing) is
+    /// `GUATIAO_ERR_NOT_FOUND`, and [`Unavailable`](SourceError::Unavailable) is
+    /// `GUATIAO_ERR_INTERNAL`.
     pub fn writing(&self, table: &str) -> ProviderError {
         let message = format!("{table}: {self}");
         match self {
             Self::ReadOnly => ProviderError::unsupported(&message),
             Self::Invalid(_) => ProviderError::bad_value(&message),
             Self::Taken => coqui_access::error::taken(),
+            Self::Others => coqui_access::error::others(),
+            Self::Full => coqui_access::error::full(),
+            Self::Disabled => coqui_access::error::disabled(),
+            Self::Unowned => coqui_access::error::unowned(),
             Self::Missing => ProviderError::not_found(&message),
-            Self::Unavailable(_) | Self::Unreadable => ProviderError::internal(&message),
+            Self::Unreadable => coqui_access::error::unreadable(),
+            Self::Unavailable(_) => ProviderError::internal(&message),
         }
     }
 }
@@ -77,8 +98,12 @@ impl fmt::Display for SourceError {
         match self {
             Self::ReadOnly => formatter.write_str("the table is read only"),
             Self::Taken => formatter.write_str("the key is held already"),
+            Self::Others => formatter.write_str(coqui_access::error::OTHERS),
+            Self::Full => formatter.write_str(coqui_access::error::FULL),
+            Self::Disabled => formatter.write_str(coqui_access::error::DISABLED),
+            Self::Unowned => formatter.write_str(coqui_access::error::UNOWNED),
             Self::Missing => formatter.write_str("there is no such record"),
-            Self::Unreadable => formatter.write_str("a record cannot be read"),
+            Self::Unreadable => formatter.write_str(coqui_access::error::UNREADABLE),
             Self::Invalid(reason) | Self::Unavailable(reason) => formatter.write_str(reason),
         }
     }
@@ -222,6 +247,62 @@ pub type Update<'a, T> = dyn FnMut(&[T]) -> Result<Option<T>, SourceError> + 'a;
 /// table holds it (`None` when there is none), and the record to put, if any.
 pub type UpdateOne<'a, T> = dyn FnMut(Option<&T>) -> Result<Option<T>, SourceError> + 'a;
 
+/// Changes to apply to a [`Table`] in one write: records to remove by key and records to put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TableChange<T> {
+    /// Keys to remove, in the same write before `put` runs.
+    pub remove: Vec<String>,
+    /// Records to put, replacing any record of the same key.
+    pub put: Vec<T>,
+}
+
+impl<T> Default for TableChange<T> {
+    fn default() -> Self {
+        Self {
+            remove: Vec::new(),
+            put: Vec::new(),
+        }
+    }
+}
+
+impl<T> TableChange<T> {
+    /// No change: writes nothing.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Puts one record.
+    pub fn put_one(record: T) -> Self {
+        Self {
+            remove: Vec::new(),
+            put: vec![record],
+        }
+    }
+
+    /// Removes one key.
+    pub fn remove_one(key: impl Into<String>) -> Self {
+        Self {
+            remove: vec![key.into()],
+            put: Vec::new(),
+        }
+    }
+
+    /// Removes `remove` and puts `put` in the same write.
+    pub fn replace_with(remove: Vec<String>, put: Vec<T>) -> Self {
+        Self { remove, put }
+    }
+
+    /// Whether this writes nothing at all.
+    pub fn is_empty(&self) -> bool {
+        self.remove.is_empty() && self.put.is_empty()
+    }
+}
+
+/// What [`Table::mutate`] is given to decide a multi-record change: the records read, and the
+/// keys to remove and records to put in one write.
+pub type Mutate<'a, T> = dyn FnMut(&[T]) -> Result<TableChange<T>, SourceError> + 'a;
+
 /// Where a provider's records of type `T` come from, and optionally go to.
 ///
 /// Implementations are free to keep records anywhere. They must be cheap to ask for changes:
@@ -308,6 +389,35 @@ pub trait Table<T>: Send + Sync {
             Some(record) => self.put(record),
             None => Ok(()),
         }
+    }
+
+    /// Reads the records, lets `make` decide keys to remove and records to put, and applies
+    /// them. `MemoryTable`, `FileTable` and `DbTable` run the whole change in one write under
+    /// their lock.
+    ///
+    /// # Errors
+    ///
+    /// When the table cannot be read, `make` refuses, or a removal or put fails.
+    fn mutate(&self, make: &mut Mutate<'_, T>) -> Result<(), SourceError>
+    where
+        T: Keyed,
+    {
+        let snapshot = self.load()?;
+        let change = make(&snapshot.records)?;
+        if change.is_empty() {
+            return Ok(());
+        }
+        if change.remove.is_empty() && change.put.len() == 1 {
+            let mut put = change.put.into_iter().next();
+            return self.update(&mut |_| Ok(put.take()));
+        }
+        for key in &change.remove {
+            self.remove(key)?;
+        }
+        for record in change.put {
+            self.put(record)?;
+        }
+        Ok(())
     }
 
     /// The record with this key, or `None`.
@@ -508,6 +618,32 @@ impl<T: Keyed + Clone + Send> Table<T> for MemoryTable<T> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(record) = make(&state.1)? {
             upsert(&mut state.1, record);
+            state.0 += 1;
+        }
+        Ok(())
+    }
+
+    fn mutate(&self, make: &mut Mutate<'_, T>) -> Result<(), SourceError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let change = make(&state.1)?;
+        if change.is_empty() {
+            return Ok(());
+        }
+        let mut changed = false;
+        if !change.remove.is_empty() {
+            let before = state.1.len();
+            state
+                .1
+                .retain(|record| !change.remove.iter().any(|key| key == record.key().as_ref()));
+            if state.1.len() < before {
+                changed = true;
+            }
+        }
+        for record in change.put {
+            upsert(&mut state.1, record);
+            changed = true;
+        }
+        if changed {
             state.0 += 1;
         }
         Ok(())
@@ -729,6 +865,46 @@ impl<T: Keyed + Clone> Reloading<T> {
         made.ok_or_else(|| SourceError::invalid("the table did not update"))
     }
 
+    /// Runs a multi-record change (`remove` and `put`) in one write under the table's lock,
+    /// checking the resulting records against `validate` before anything is written.
+    ///
+    /// # Errors
+    ///
+    /// As [`put_with`](Reloading::put_with).
+    pub fn change_with<R>(
+        &self,
+        make: impl FnOnce(Records<'_, T>) -> Result<(TableChange<T>, R), SourceError>,
+    ) -> Result<R, SourceError> {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        self.refresh(&mut latest)?;
+        let unreadable = latest.unreadable.clone();
+        let mut make = Some(make);
+        let mut made = None;
+        self.table.mutate(&mut |records| {
+            (self.validate)(records)?;
+            let Some(make) = make.take() else {
+                return Err(SourceError::invalid("the table asked twice"));
+            };
+            let (change, result) = make(Records::new(records, &unreadable))?;
+            if !change.is_empty() {
+                let mut candidate = records.to_vec();
+                if !change.remove.is_empty() {
+                    candidate.retain(|record| {
+                        !change.remove.iter().any(|key| key == record.key().as_ref())
+                    });
+                }
+                for record in &change.put {
+                    upsert(&mut candidate, record.clone());
+                }
+                (self.validate)(&candidate)?;
+            }
+            made = Some(result);
+            Ok(change)
+        })?;
+        self.refresh(&mut latest)?;
+        made.ok_or_else(|| SourceError::invalid("the table did not update"))
+    }
+
     /// Puts `record` in place of whatever is held under its key, readable or not
     /// ([`Table::replace`]).
     ///
@@ -794,6 +970,240 @@ pub fn check_intent(intent: Option<PutIntent>, held: bool) -> Result<(), SourceE
         (Some(PutIntent::Change), false) => Err(SourceError::Missing),
         _ => Ok(()),
     }
+}
+
+/// Which of the three operations an [`AccountPut`] asks of a provider that keeps owners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutKind {
+    /// Brings a credential, or begins/confirms one.
+    Enrol,
+    /// Takes away or changes (`remove:`, `label:`, `disabled`, `groups`, `reset`, `unlock`).
+    Change,
+    /// Writes `owner` into an unowned record, and nothing else.
+    Claim,
+}
+
+/// Refuses `owner`, `only` and `claim` as unsupported on providers that keep no owner.
+///
+/// # Errors
+///
+/// `GUATIAO_ERR_UNSUPPORTED` when any of the three is set.
+pub fn refuse_owner(account: &AccountPut) -> Result<(), ProviderError> {
+    if account.owner.is_some() || account.only || account.claim {
+        return Err(ProviderError::unsupported("this provider keeps no owner"));
+    }
+    Ok(())
+}
+
+/// Checks `owner`, `only` and `claim` on `account` for `kind` before reading or writing the
+/// table.
+///
+/// # Errors
+///
+/// `GUATIAO_ERR_BAD_VALUE` when `owner` is empty or holds control characters (including NUL) or
+/// exceeds `max_owner_bytes`, when `claim` lacks `owner` or carries another field, or when
+/// `only` is set on a [`PutKind::Change`].
+pub fn check_put(
+    account: &AccountPut,
+    kind: PutKind,
+    max_owner_bytes: usize,
+) -> Result<(), ProviderError> {
+    if let Some(owner) = &account.owner
+        && !check_field(owner, max_owner_bytes)
+    {
+        return Err(ProviderError::bad_value(
+            "an owner must be non-empty and hold no control characters",
+        ));
+    }
+    match kind {
+        PutKind::Claim => {
+            if account.owner.is_none() {
+                return Err(ProviderError::bad_value("claim needs an owner"));
+            }
+            if account.secret.is_some()
+                || account.groups.is_some()
+                || account.disabled.is_some()
+                || account.expires_unix.is_some()
+                || account.display_name.is_some()
+                || account.proved_current
+                || account.reset
+                || account.unlock
+                || account.only
+            {
+                return Err(ProviderError::bad_value("claim takes no other field"));
+            }
+        }
+        PutKind::Change if account.only => {
+            return Err(ProviderError::bad_value("only applies only when enrolling"));
+        }
+        PutKind::Enrol | PutKind::Change => {}
+    }
+    Ok(())
+}
+
+/// Claims an unowned record at `account.name` for `account.owner`, leaving an owned record of
+/// the same owner untouched and refusing another owner's with [`SourceError::Others`].
+///
+/// # Errors
+///
+/// [`SourceError::Missing`] when no record has that name, [`SourceError::Taken`] for
+/// `PutIntent::Create`, [`SourceError::Others`] when another owner holds it, or
+/// [`SourceError::Unreadable`] when that key cannot be read.
+pub fn claim_record<T: Keyed + Clone>(
+    records: Records<'_, T>,
+    account: &AccountPut,
+    owner_of: impl Fn(&T) -> Option<&str>,
+    set_owner: impl FnOnce(&mut T, String),
+) -> Result<TableChange<T>, SourceError> {
+    let Some(owner) = account.owner.as_deref() else {
+        return Err(SourceError::invalid("claim needs an owner"));
+    };
+    let existing = records.key(&account.name)?;
+    check_intent(account.intent, existing.is_some())?;
+    let Some(existing) = existing else {
+        return Err(SourceError::Missing);
+    };
+    match owner_of(existing) {
+        None => {
+            let mut next = existing.clone();
+            set_owner(&mut next, owner.to_owned());
+            Ok(TableChange::put_one(next))
+        }
+        Some(held) if held == owner => Ok(TableChange::none()),
+        Some(_) => Err(SourceError::Others),
+    }
+}
+
+/// Finds the record at `account.name` for a [`PutKind::Change`], checking `intent` and, when
+/// `account.owner` is set, refusing any record that is not theirs with
+/// [`SourceError::Missing`]. Without an `owner`, any record under `name` matches.
+///
+/// # Errors
+///
+/// [`SourceError::Missing`], [`SourceError::Taken`], or [`SourceError::Unreadable`].
+pub fn change_record<'a, T: Keyed>(
+    records: Records<'a, T>,
+    account: &AccountPut,
+    owner_of: impl Fn(&T) -> Option<&str>,
+) -> Result<&'a T, SourceError> {
+    let existing = records.key(&account.name)?;
+    check_intent(account.intent, existing.is_some())?;
+    let Some(existing) = existing else {
+        return Err(SourceError::Missing);
+    };
+    if let Some(want) = account.owner.as_deref()
+        && owner_of(existing) != Some(want)
+    {
+        return Err(SourceError::Missing);
+    }
+    Ok(existing)
+}
+
+/// What an enrolment into `records` acts on, resolved by `name` and `owner`.
+#[derive(Debug)]
+pub enum EnrolTarget<'a, T> {
+    /// Make a fresh record under `account.name`, replacing any gone owner's record at that
+    /// name whole.
+    Fresh,
+    /// Update `record` (at `account.name` or moved from an old name) and remove `remove` (old
+    /// name(s) of the same owner) in the same write.
+    Existing {
+        /// The owner's existing record (or the unowned record when enrolling without an owner).
+        record: &'a T,
+        /// Keys of records belonging to this owner under other names to remove in the same
+        /// write.
+        remove: Vec<String>,
+    },
+}
+
+/// Resolves which record an enrolment acts on under `name` and `owner`, enforcing the shared
+/// owner, unowned, disabled and intent rules.
+///
+/// # Errors
+///
+/// [`SourceError::Taken`], [`SourceError::Missing`], [`SourceError::Unowned`],
+/// [`SourceError::Disabled`], or [`SourceError::Unreadable`].
+pub fn plan_enrol<'a, T: Keyed>(
+    records: Records<'a, T>,
+    account: &AccountPut,
+    owner_of: impl Fn(&T) -> Option<&str>,
+    is_disabled: impl Fn(&T) -> bool,
+) -> Result<EnrolTarget<'a, T>, SourceError> {
+    let at_name = records.key(&account.name)?;
+    let Some(owner) = account.owner.as_deref() else {
+        check_intent(account.intent, at_name.is_some())?;
+        return match at_name {
+            None => Ok(EnrolTarget::Fresh),
+            Some(record) => {
+                if owner_of(record).is_some() {
+                    return Err(SourceError::Unowned);
+                }
+                if is_disabled(record) {
+                    return Err(SourceError::Disabled);
+                }
+                Ok(EnrolTarget::Existing {
+                    record,
+                    remove: Vec::new(),
+                })
+            }
+        };
+    };
+    if let Some(record) = at_name {
+        match owner_of(record) {
+            None => {
+                check_intent(account.intent, true)?;
+                return Err(SourceError::Unowned);
+            }
+            Some(held) if held == owner => {
+                check_intent(account.intent, true)?;
+                if is_disabled(record) {
+                    return Err(SourceError::Disabled);
+                }
+                let remove = if account.only {
+                    records
+                        .readable()
+                        .iter()
+                        .filter(|other| {
+                            other.key() != account.name && owner_of(other) == Some(owner)
+                        })
+                        .map(|other| other.key().into_owned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                return Ok(EnrolTarget::Existing { record, remove });
+            }
+            Some(_) => {
+                if account.intent == Some(PutIntent::Create) {
+                    return Err(SourceError::Taken);
+                }
+            }
+        }
+    }
+    // Not at `name` for this owner (absent or held by a gone owner): look for their record
+    // under another name. `find` answers `Unreadable` when any kept record cannot be read.
+    let renamed =
+        records.find(|other| other.key() != account.name && owner_of(other) == Some(owner))?;
+    if let Some(old) = renamed {
+        if is_disabled(old) {
+            return Err(SourceError::Disabled);
+        }
+        let mut remove = vec![old.key().into_owned()];
+        if account.only {
+            for extra in records.readable() {
+                let key = extra.key();
+                if key != account.name && key != old.key() && owner_of(extra) == Some(owner) {
+                    remove.push(key.into_owned());
+                }
+            }
+        }
+        return Ok(EnrolTarget::Existing {
+            record: old,
+            remove,
+        });
+    }
+    check_intent(account.intent, false)?;
+    Ok(EnrolTarget::Fresh)
 }
 
 /// Checks that no key is used twice and that there are at most `max` records. A provider's
@@ -1265,5 +1675,270 @@ mod tests {
         let after = mem.load().unwrap();
         assert_ne!(after.revision, before);
         assert_eq!(after.records, [records[1].clone(), records[2].clone()]);
+    }
+
+    #[test]
+    fn ownership_error_variants_map_to_coqui_access_errors() {
+        use coqui_access::error::{
+            is_disabled, is_full, is_others, is_taken, is_unowned, is_unreadable,
+        };
+        assert!(is_taken(&SourceError::Taken.writing("t")));
+        assert!(is_others(&SourceError::Others.writing("t")));
+        assert!(is_full(&SourceError::Full.writing("t")));
+        assert!(is_disabled(&SourceError::Disabled.writing("t")));
+        assert!(is_unowned(&SourceError::Unowned.writing("t")));
+        assert!(is_unreadable(&SourceError::Unreadable.writing("t")));
+        assert!(is_unreadable(&SourceError::Unreadable.reading("t")));
+    }
+
+    #[test]
+    fn mutate_and_change_with_apply_removes_and_puts_in_one_write() {
+        let table = Arc::new(MemoryTable::from_records([name("a"), name("b")]));
+        let reloading = Reloading::new(table.clone(), |records| check_keys(records, 2)).unwrap();
+        let before = table.load().unwrap().revision;
+        reloading
+            .change_with(|_| {
+                Ok((
+                    TableChange::replace_with(vec!["a".to_owned()], vec![name("c")]),
+                    (),
+                ))
+            })
+            .unwrap();
+        let after = table.load().unwrap();
+        assert_eq!(after.records, [name("b"), name("c")]);
+        assert_eq!(after.revision.get(), before.get() + 1, "one write");
+
+        // Validation failure leaves the table untouched.
+        assert!(
+            reloading
+                .change_with(|_| Ok((TableChange::replace_with(vec![], vec![name("d")]), ())))
+                .is_err()
+        );
+        assert_eq!(table.load().unwrap().records, [name("b"), name("c")]);
+        assert_eq!(table.load().unwrap().revision, after.revision);
+    }
+
+    #[test]
+    fn shared_owner_helpers_enforce_every_rule() {
+        use coqui_access::guatiao::Status;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Rec {
+            name: String,
+            owner: Option<String>,
+            disabled: bool,
+        }
+        impl Keyed for Rec {
+            fn key(&self) -> Cow<'_, str> {
+                Cow::Borrowed(&self.name)
+            }
+        }
+        let rec = |name: &str, owner: Option<&str>, disabled: bool| Rec {
+            name: name.to_owned(),
+            owner: owner.map(str::to_owned),
+            disabled,
+        };
+        let put = |name: &str, owner: Option<&str>| AccountPut {
+            name: name.to_owned(),
+            owner: owner.map(str::to_owned),
+            ..AccountPut::default()
+        };
+
+        // refuse_owner
+        assert!(refuse_owner(&put("a", None)).is_ok());
+        for bad in [
+            put("a", Some("o1")),
+            AccountPut {
+                only: true,
+                ..put("a", None)
+            },
+            AccountPut {
+                claim: true,
+                ..put("a", None)
+            },
+        ] {
+            assert_eq!(
+                refuse_owner(&bad).unwrap_err().status,
+                Status::GUATIAO_ERR_UNSUPPORTED
+            );
+        }
+
+        // check_put
+        assert_eq!(
+            check_put(&put("a", Some("")), PutKind::Enrol, 256)
+                .unwrap_err()
+                .status,
+            Status::GUATIAO_ERR_BAD_VALUE
+        );
+        assert_eq!(
+            check_put(&put("a", Some("a\0b")), PutKind::Enrol, 256)
+                .unwrap_err()
+                .status,
+            Status::GUATIAO_ERR_BAD_VALUE
+        );
+        assert!(
+            check_put(
+                &AccountPut {
+                    claim: true,
+                    ..put("a", None)
+                },
+                PutKind::Claim,
+                256
+            )
+            .is_err()
+        );
+        assert!(
+            check_put(
+                &AccountPut {
+                    claim: true,
+                    secret: Some("x".to_owned()),
+                    ..put("a", Some("o1"))
+                },
+                PutKind::Claim,
+                256
+            )
+            .is_err()
+        );
+        assert!(
+            check_put(
+                &AccountPut {
+                    only: true,
+                    ..put("a", Some("o1"))
+                },
+                PutKind::Change,
+                256
+            )
+            .is_err()
+        );
+
+        let items = vec![
+            rec("unowned", None, false),
+            rec("owned", Some("o1"), false),
+            rec("off", Some("o2"), true),
+        ];
+        let records = Records::new(&items, &[]);
+
+        // claim_record: 4 cases
+        assert_eq!(
+            claim_record(
+                records,
+                &AccountPut {
+                    claim: true,
+                    ..put("missing", Some("o1"))
+                },
+                |r| r.owner.as_deref(),
+                |r, o| r.owner = Some(o),
+            ),
+            Err(SourceError::Missing)
+        );
+        assert_eq!(
+            claim_record(
+                records,
+                &AccountPut {
+                    claim: true,
+                    ..put("owned", Some("o1"))
+                },
+                |r| r.owner.as_deref(),
+                |r, o| r.owner = Some(o),
+            ),
+            Ok(TableChange::none())
+        );
+        assert_eq!(
+            claim_record(
+                records,
+                &AccountPut {
+                    claim: true,
+                    ..put("owned", Some("o9"))
+                },
+                |r| r.owner.as_deref(),
+                |r, o| r.owner = Some(o),
+            ),
+            Err(SourceError::Others)
+        );
+        assert_eq!(
+            claim_record(
+                records,
+                &AccountPut {
+                    claim: true,
+                    ..put("unowned", Some("o9"))
+                },
+                |r| r.owner.as_deref(),
+                |r, o| r.owner = Some(o),
+            ),
+            Ok(TableChange::put_one(rec("unowned", Some("o9"), false)))
+        );
+
+        // change_record: owned requires matching owner; None allows admin
+        assert_eq!(
+            change_record(records, &put("owned", Some("o2")), |r| r.owner.as_deref()),
+            Err(SourceError::Missing)
+        );
+        assert_eq!(
+            change_record(records, &put("owned", Some("o1")), |r| r.owner.as_deref()),
+            Ok(&items[1])
+        );
+        assert_eq!(
+            change_record(records, &put("owned", None), |r| r.owner.as_deref()),
+            Ok(&items[1])
+        );
+
+        // plan_enrol
+        assert!(matches!(
+            plan_enrol(
+                records,
+                &put("fresh", Some("o9")),
+                |r| r.owner.as_deref(),
+                |r| r.disabled
+            ),
+            Ok(EnrolTarget::Fresh)
+        ));
+        assert!(matches!(
+            plan_enrol(
+                records,
+                &put("renamed", Some("o1")),
+                |r| r.owner.as_deref(),
+                |r| r.disabled
+            ),
+            Ok(EnrolTarget::Existing { record, remove }) if record.name == "owned" && remove == ["renamed".replace("renamed", "owned")]
+        ));
+        assert!(matches!(
+            plan_enrol(
+                records,
+                &put("owned", Some("o9")),
+                |r| r.owner.as_deref(),
+                |r| r.disabled
+            ),
+            Ok(EnrolTarget::Fresh)
+        ));
+        assert_eq!(
+            plan_enrol(
+                records,
+                &put("unowned", Some("o9")),
+                |r| r.owner.as_deref(),
+                |r| r.disabled
+            )
+            .unwrap_err(),
+            SourceError::Unowned
+        );
+        assert_eq!(
+            plan_enrol(
+                records,
+                &put("owned", None),
+                |r| r.owner.as_deref(),
+                |r| r.disabled
+            )
+            .unwrap_err(),
+            SourceError::Unowned
+        );
+        assert_eq!(
+            plan_enrol(
+                records,
+                &put("off", Some("o2")),
+                |r| r.owner.as_deref(),
+                |r| r.disabled
+            )
+            .unwrap_err(),
+            SourceError::Disabled
+        );
     }
 }

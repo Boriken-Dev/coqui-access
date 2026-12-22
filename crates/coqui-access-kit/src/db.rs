@@ -17,7 +17,7 @@ use coqui_db::Value as DbValue;
 use coqui_db::records::{self, Expr, Filter, Order, Query, RecordSchemaBuilder, RecordTx, Step};
 
 use crate::seal::{SealError, Sealable, Sealer};
-use crate::table::{Keyed, Revision, Snapshot, SourceError, Table, Update, UpdateOne};
+use crate::table::{Keyed, Mutate, Revision, Snapshot, SourceError, Table, Update, UpdateOne};
 
 /// One record of one kind, as `access_records` keeps it.
 #[derive(Debug, Clone, PartialEq, ToValue, FromValue, Schema)]
@@ -576,6 +576,34 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T> {
                 Some(record) => Ok(((), self.write_in(tx, &record, false)?)),
                 None => Ok(((), false)),
             }
+        })
+    }
+
+    fn mutate(&self, make: &mut Mutate<'_, T>) -> Result<(), SourceError> {
+        self.write(|tx| {
+            let snapshot = self.snapshot_in(tx)?;
+            let change = make(&snapshot.records)?;
+            if change.is_empty() {
+                return Ok(((), false));
+            }
+            let mut changed = false;
+            for key in &change.remove {
+                if !change.put.iter().any(|record| record.key().as_ref() == key)
+                    && storable(key)
+                    && tx.delete(
+                        &self.tables.records,
+                        &[DbValue::from(self.kind), DbValue::from(key.as_str())],
+                    )?
+                {
+                    changed = true;
+                }
+            }
+            for record in &change.put {
+                if self.write_in(tx, record, false)? {
+                    changed = true;
+                }
+            }
+            Ok(((), changed))
         })
     }
 

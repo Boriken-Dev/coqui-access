@@ -525,6 +525,7 @@ mod matched {
             by: "claims".to_owned(),
             value: "label".to_owned(),
             claims: Some(claims),
+            ..Lookup::default()
         }
     }
 

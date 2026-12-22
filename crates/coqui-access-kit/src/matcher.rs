@@ -425,6 +425,7 @@ impl Compiled {
                 by: self.by.to_owned(),
                 value,
                 claims: None,
+                ..Lookup::default()
             })
             .collect())
     }
