@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::seal`: a record's secrets sealed for their place.** `Sealer::new(keys)` seals with the first key and opens with
+  any (a key is changed without rewriting at once); a key under 32 bytes is `SealError::WeakKey`, and no key seals and opens nothing
+  (`NoKey`). AES-256-GCM (RustCrypto `aes-gcm`) under HKDF-SHA256 with the kit's own salt, which `derived_as(domain)` separates per
+  host, a fresh 12-byte nonce, and `kind NUL key NUL part` as associated data, so a secret moved to another record, kind or field does
+  not open; a NUL in any of them is refused. The text is `aes256gcm1:` and base64url. `Sealable` names a record's secret fields; keys
+  and plain text are zeroed on drop (`zeroize`).
+
 - **A put says whether it makes an account or changes one: `AccountPut::intent`.** `PutIntent::Create` of a name the provider
   holds is `coqui_access::error::taken()` (a `bad_value` with a fixed message, told apart by `is_taken`) and re-keys nothing;
   `PutIntent::Change` of a name it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing; absent is either, as before. The

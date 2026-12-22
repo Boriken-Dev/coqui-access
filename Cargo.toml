@@ -46,6 +46,11 @@ sha2 = { version = "0.11.1", default-features = false }
 hmac = "0.13"
 sha1 = { version = "0.11", default-features = false }
 subtle = "2.6"
+# Sealed secrets (coqui-access-kit): AES-256-GCM and HKDF-SHA256, the RustCrypto line sha2 and hmac
+# are of, both already in the build; keys and plain text zeroed on drop.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+hkdf = "0.13"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 # The same major as argon2's, so the kit adds no second copy.
 getrandom = "0.4"
 # The open flags of a per-user pin file (coqui-access-kit).

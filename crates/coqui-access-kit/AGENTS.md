@@ -10,9 +10,9 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 | `file` | module `file`: `FileTable`, `Codec`, `Source`, private writes; `serde` and `guatiao-serde` with no format feature | no |
 | `cache` | module `cache`: `Cached`, `CacheOptions`, `CacheSetting`; `moka` (`sync` only) | no |
 
-MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `argon2`, `data-encoding`,
-`getrandom`, `sha2` and `subtle`. No feature adds a format crate: a caller supplies its own codec. No
-`unsafe` code. Public modules: `table`, `hash`, `secret`, `file` (feature `file`); the main
+MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
+`getrandom`, `hkdf`, `hmac`, `sha2`, `subtle` and `zeroize`. No feature adds a format crate: a caller supplies its own codec. No
+`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `file` (feature `file`); the main
 items of the first three are re-exported at the root. Table errors are `SourceError`; codecs
 answer `CodecError`; helpers elsewhere return plain `String`s. None contains file contents or
 secrets.
@@ -43,6 +43,35 @@ pub fn verify_mac(key: &[u8], domain: &str, parts: &[&[u8]], given: &[u8]) -> bo
   its `u64` big-endian length and its bytes, so `["ab","c"]` and `["a","bc"]` differ and a tag
   made for one domain is not another's. Any key length. `verify_mac` recomputes and compares in
   constant time (`verify_slice`); a tag of another length is `false`.
+
+## Sealed secrets (`coqui_access_kit::seal`; `Sealer`, `Sealable`, `SealError` at the root)
+
+```rust
+pub const PREFIX: &str = "aes256gcm1:";  pub const LEAST_KEY_BYTES: usize = 32;
+pub struct Sealer;                       // Debug: how many keys, never one
+impl Sealer {
+    pub fn new(keys: &[&[u8]]) -> Result<Self, SealError>;   // the first seals, every one opens; none: seals and opens nothing
+    pub fn derived_as(self, domain: &str) -> Self;            // the keys derived again under the domain too
+    pub fn is_ready(&self) -> bool;                           // holds a key
+    pub fn seal(&self, context: &str, plain: &str) -> Result<String, SealError>;
+    pub fn open(&self, context: &str, sealed: &str) -> Result<String, SealError>;
+    pub fn seal_record<T: Sealable>(&self, kind: &str, record: &mut T) -> Result<(), SealError>;   // each part in place
+    pub fn open_record<T: Sealable>(&self, kind: &str, record: &mut T) -> Result<(), SealError>;
+}
+pub fn context(kind: &str, key: &str, part: &str) -> Result<String, SealError>;   // "kind\0key\0part"; a NUL in one is Failed
+pub enum SealError { NoKey, WeakKey { least: usize }, Unreadable, Failed }        // non_exhaustive, Error
+pub trait Sealable: Keyed { fn secrets_mut(&mut self) -> Vec<(Cow<'_, str>, &mut String)>; }   // part name, secret
+```
+
+- AES-256-GCM (RustCrypto `aes-gcm`) under a key HKDF-SHA256 derives from each key given, with the kit's own salt
+  (`derived_as` appends a NUL and the domain to it, so two hosts given one key do not open each other's secrets), a fresh
+  12-byte random nonce per seal and the context as associated data. The text is `aes256gcm1:` then base64url (no padding)
+  of nonce, cipher text and tag. A secret moved to another kind, key or part does not open (`Unreadable`).
+- A key under 32 bytes is `WeakKey { least: 32 }`. Changing a key: put the new one first and keep the old ones until every
+  record was written again; `open` tries each. `Sealer::new(&[])` holds no key: `seal` and `open` are `NoKey`, so a table
+  sealed with it refuses its reads and writes instead of keeping a secret in the clear.
+- Keys as given and as derived are zeroed on drop (`zeroize`, and `aes-gcm`'s `zeroize` feature); a plain text a failed
+  open decoded is zeroed; a secret `seal_record` replaced is zeroed. No key reaches a `Debug`, a message or a panic.
 
 ## Picking an account (`coqui_access_kit::pick`)
 

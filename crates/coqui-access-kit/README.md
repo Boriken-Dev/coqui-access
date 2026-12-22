@@ -18,6 +18,8 @@ the caller hands it.
   `Reloading` caches the latest snapshot and follows `changes_since`.
   `put_new` adds only a key nobody holds; a table that reads record by record lists the records it
   cannot read in `Snapshot::unreadable` and never writes over them.
+- **Sealed secrets** - `Sealer` seals a record's secret fields with AES-256-GCM for their place
+  (kind, key, part), under keys of at least 32 bytes that can be changed: the first seals, every one opens.
 - **Hashing** - `sha256:<hex>` or Argon2id, self-describing, constant-time verification.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
   constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).

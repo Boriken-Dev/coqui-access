@@ -32,6 +32,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpubits",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -46,6 +47,7 @@ dependencies = [
  "ctr",
  "ctutils",
  "ghash",
+ "zeroize",
 ]
 
 [[package]]
@@ -596,12 +598,14 @@ dependencies = [
 name = "coqui-access-kit"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "argon2 0.6.0",
  "coqui-access",
  "coqui-builder",
  "data-encoding",
  "getrandom 0.4.3",
  "guatiao-serde",
+ "hkdf 0.13.0",
  "hmac 0.13.0",
  "libc",
  "moka",
@@ -611,6 +615,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -1770,6 +1775,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -3158,6 +3164,7 @@ dependencies = [
  "cpubits",
  "cpufeatures 0.3.1",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]
