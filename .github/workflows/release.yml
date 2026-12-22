@@ -18,9 +18,22 @@ jobs:
       deploy: false
       ref: ${{ github.ref_name }}
 
+  # Every dependency resolves from its source with nothing cached, and the workspace names each one once.
+  provenance:
+    name: Dependency sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: python3 tools/release_check.py
+
   release:
     name: Create source release
-    needs: [test, docs-gate]
+    needs: [test, docs-gate, provenance]
     runs-on: ubuntu-latest
     permissions:
       contents: write

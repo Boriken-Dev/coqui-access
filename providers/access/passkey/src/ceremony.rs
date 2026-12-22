@@ -144,7 +144,8 @@ impl Passkeys {
                     return Ok(None);
                 };
                 self.accounts
-                    .read(|records| records.iter().find(|held| &held.id == handle).cloned())
+                    // Found by its handle among those read, else it may be one that cannot be.
+                    .read(|records| Ok(records.find(|held| &held.id == handle)?.cloned()))
                     .map_err(|reason| reason.reading("passkey table"))?
             }
         };

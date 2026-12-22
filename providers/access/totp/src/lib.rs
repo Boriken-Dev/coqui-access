@@ -20,14 +20,17 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Description, Lookup, PutOutcome,
     Verdict, Waiting, methods, takes,
 };
+use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
-    Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
+    Keyed, MemoryTable, RecordLimits, Reloading, Sealable, SourceError, Table, check_keys, secret,
+    unix_now,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
@@ -107,6 +110,17 @@ fn is_zero(count: &u32) -> bool {
 impl Keyed for TotpRecord {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+}
+
+/// The shared secret, part `secret`, so a `DbTable` sealed for the host keeps it sealed. A
+/// reset record holds none and lists none.
+impl Sealable for TotpRecord {
+    fn secrets_mut(&mut self) -> Vec<(Cow<'_, str>, &mut String)> {
+        if self.secret.is_empty() {
+            return Vec::new();
+        }
+        vec![(Cow::Borrowed("secret"), &mut self.secret)]
     }
 }
 
@@ -219,6 +233,13 @@ pub struct PendingTotp {
 impl Keyed for PendingTotp {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+}
+
+/// The shared secret, part `secret`, sealed as [`TotpRecord`]'s is.
+impl Sealable for PendingTotp {
+    fn secrets_mut(&mut self) -> Vec<(Cow<'_, str>, &mut String)> {
+        vec![(Cow::Borrowed("secret"), &mut self.secret)]
     }
 }
 
@@ -462,6 +483,27 @@ impl fmt::Debug for TotpAccounts {
     }
 }
 
+/// `record` with an administrator's reset, unlock and disabled of `account` applied at `now`.
+fn administered(mut record: TotpRecord, account: &AccountPut, now: i64) -> TotpRecord {
+    if account.reset {
+        record.reset = true;
+        record.secret = String::new();
+        record.codes = Vec::new();
+        record.last_step = None;
+    }
+    if account.unlock {
+        record.unlocked_unix = Some(now);
+    }
+    if account.unlock || account.reset {
+        record.failures = 0;
+        record.locked_until_unix = None;
+    }
+    if let Some(disabled) = account.disabled {
+        record.disabled = disabled;
+    }
+    record
+}
+
 impl TotpAccounts {
     /// Options for the provider, kept in memory unless
     /// [`table`](TotpBuilder::table) says otherwise.
@@ -600,34 +642,56 @@ impl TotpAccounts {
 
     /// An administrator's `reset` and `unlock` for an enrolled account, in one write under the
     /// table's lock. `disabled`, when given with them, is applied in the same write.
+    ///
+    /// A reset of a record that cannot be read replaces it with a reset mark (an unlock of one
+    /// is "could not find out"): the way out for an administrator whose sealing key is gone.
     fn administer(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
         let now = self.now();
-        let found = self
-            .records
-            .update_one(&account.name, |current| {
-                let Some(current) = current else {
-                    return Ok((None, false));
-                };
-                let mut next = current.clone();
-                if account.reset {
-                    next.reset = true;
-                    next.secret = String::new();
-                    next.codes = Vec::new();
-                    next.last_step = None;
-                }
-                if account.unlock {
-                    next.unlocked_unix = Some(now);
-                }
-                if account.unlock || account.reset {
-                    next.failures = 0;
-                    next.locked_until_unix = None;
-                }
-                if let Some(disabled) = account.disabled {
-                    next.disabled = disabled;
-                }
-                Ok((Some(next), true))
-            })
-            .map_err(|reason| reason.writing("one-time code table"))?;
+        let held = self.records.update_one(&account.name, |current| {
+            check_intent(account.intent, current.is_some())?;
+            let Some(current) = current else {
+                return Ok((None, false));
+            };
+            Ok((Some(administered(current.clone(), account, now)), true))
+        });
+        let found = match held {
+            // One write, so the person is never seen without a record between the two.
+            Err(SourceError::Unreadable) if account.reset => self
+                .records
+                .replace(administered(self.lost(&account.name), account, now))
+                .map(|()| true),
+            held => held,
+        }
+        .map_err(|reason| reason.writing("one-time code table"))?;
+        self.reset_pending(account, found)
+    }
+
+    /// What stands for a record that cannot be read while an administrator resets it.
+    fn lost(&self, name: &str) -> TotpRecord {
+        TotpRecord {
+            name: name.to_owned(),
+            label: None,
+            secret: String::new(),
+            algorithm: self.algorithm.as_str().to_owned(),
+            digits: self.digits,
+            period: self.period,
+            last_step: None,
+            codes: Vec::new(),
+            disabled: false,
+            made_unix: None,
+            failures: 0,
+            locked_until_unix: None,
+            reset: true,
+            unlocked_unix: None,
+        }
+    }
+
+    /// After an administrator's change: a reset takes any enrolment waiting away too.
+    fn reset_pending(
+        &self,
+        account: &AccountPut,
+        found: bool,
+    ) -> Result<PutOutcome, ProviderError> {
         if account.reset {
             // An enrolment begun before the reset would let the person set the factor up
             // again without an administrator.
@@ -643,22 +707,23 @@ impl TotpAccounts {
     }
 
     fn begin(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
+        // A factor held that cannot be read is never replaced, proved or not: could not find
+        // out. Confirming checks the intent again, in the write that makes the account.
+        let (held, enrolled) = self
+            .records
+            .read(|records| {
+                let record = records.key(&account.name)?;
+                Ok((record.is_some(), record.is_some_and(|record| !record.reset)))
+            })
+            .map_err(|reason| reason.reading("one-time code table"))?;
+        check_intent(account.intent, held)
+            .map_err(|reason| reason.writing("one-time code table"))?;
         // Confirming replaces the factor the person holds, so beginning that replacement is
         // for a caller that has checked the current one.
-        if !account.proved_current {
-            let enrolled = self
-                .records
-                .read(|records| {
-                    records
-                        .iter()
-                        .any(|record| record.name == account.name && !record.reset)
-                })
-                .map_err(|reason| reason.reading("one-time code table"))?;
-            if enrolled {
-                return Err(ProviderError::bad_value(
-                    "replacing the one-time code secret needs the caller to prove the current one first",
-                ));
-            }
+        if enrolled && !account.proved_current {
+            return Err(ProviderError::bad_value(
+                "replacing the one-time code secret needs the caller to prove the current one first",
+            ));
         }
         let mut key = [0u8; 20];
         getrandom::fill(&mut key)
@@ -700,10 +765,19 @@ impl TotpAccounts {
         })
     }
 
-    fn confirm(&self, name: &str, code: &str) -> Result<PutOutcome, ProviderError> {
+    fn confirm(
+        &self,
+        name: &str,
+        code: &str,
+        intent: Option<PutIntent>,
+    ) -> Result<PutOutcome, ProviderError> {
+        // A factor held that cannot be read is never replaced: could not find out.
+        self.records
+            .read(|records| records.key(name).map(|_| ()))
+            .map_err(|reason| reason.reading("one-time code table"))?;
         let entry = self
             .pending
-            .read(|entries| entries.iter().find(|entry| entry.name == name).cloned())
+            .read(|entries| Ok(entries.key(name)?.cloned()))
             .map_err(|reason| reason.reading("one-time code table"))?
             .ok_or_else(|| ProviderError::not_found("no enrolment is waiting for that account"))?;
         let now = self.now();
@@ -740,7 +814,10 @@ impl TotpAccounts {
             unlocked_unix: None,
         };
         self.records
-            .put_with(|_| Ok((record, ())))
+            .put_with(|records| {
+                check_intent(intent, records.key(name)?.is_some())?;
+                Ok((record, ()))
+            })
             .map_err(|reason| reason.writing("one-time code table"))?;
         self.pending
             .remove(name)
@@ -864,7 +941,10 @@ impl Accounts for TotpAccounts {
     fn accounts(&self) -> Result<Vec<AccountInfo>, ProviderError> {
         self.records
             .read(|records| {
-                records
+                // An enrolment that cannot be read is listed too, enrolled and refused; its key
+                // is the person's id.
+                Ok(records
+                    .readable()
                     .iter()
                     .map(|record| AccountInfo {
                         id: record.name.clone(),
@@ -877,7 +957,11 @@ impl Accounts for TotpAccounts {
                         unlocked_unix: record.unlocked_unix,
                         ..AccountInfo::default()
                     })
-                    .collect()
+                    .chain(records.unreadable().iter().map(|key| AccountInfo {
+                        id: key.clone(),
+                        ..AccountInfo::unreadable_at(key)
+                    }))
+                    .collect())
             })
             .map_err(|reason| reason.reading("one-time code table"))
     }
@@ -915,20 +999,20 @@ impl Accounts for TotpAccounts {
             return self.administer(&account);
         }
         match (&account.secret, account.disabled) {
-            (Some(code), _) => self.confirm(&account.name, code),
+            (Some(code), _) => self.confirm(&account.name, code, account.intent),
             (None, Some(disabled)) => {
                 let known = self
                     .records
-                    .read(|records| records.iter().any(|record| record.name == account.name))
+                    .read(|records| Ok(records.key(&account.name)?.is_some()))
                     .map_err(|reason| reason.reading("one-time code table"))?;
                 if !known {
                     return Err(ProviderError::not_found("there is no such account"));
                 }
                 self.records
                     .put_with(|records| {
-                        let mut next = records
-                            .iter()
-                            .find(|record| record.name == account.name)
+                        let current = records.key(&account.name)?;
+                        check_intent(account.intent, current.is_some())?;
+                        let mut next = current
                             .cloned()
                             .ok_or_else(|| SourceError::invalid("the account is gone"))?;
                         next.disabled = disabled;
@@ -964,14 +1048,21 @@ impl Accounts for TotpAccounts {
     fn waiting(&self) -> Result<Vec<Waiting>, ProviderError> {
         self.pending
             .read(|entries| {
-                entries
+                // An enrolment waiting that cannot be read is listed by its name, unseen.
+                Ok(entries
+                    .readable()
                     .iter()
                     .map(|entry| Waiting {
                         shown: entry.name.clone(),
                         peer: None,
                         seen_unix: Some(entry.created_unix),
                     })
-                    .collect()
+                    .chain(entries.unreadable().iter().map(|key| Waiting {
+                        shown: key.clone(),
+                        peer: None,
+                        seen_unix: None,
+                    }))
+                    .collect())
             })
             .map_err(|reason| reason.reading("one-time code table"))
     }

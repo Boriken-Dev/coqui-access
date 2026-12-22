@@ -21,8 +21,8 @@ use coqui_access::{
     AccountInfo, AccountPut, Accounts, Attempt, Authenticator, AuthorizationDecision,
     AuthorizationRequest, Authorizer, Challenge, ChallengeRequest, Challenger, Claims,
     Continuation, CredentialInfo, Description, Directory, Factor, Lookup, Negotiated, Negotiation,
-    NegotiationStep, Negotiator, Offer, Person, PutOutcome, SignInContext, SignInDecision,
-    SignInPolicy, Verdict, Waiting,
+    NegotiationStep, Negotiator, Offer, Person, PutIntent, PutOutcome, SignInContext,
+    SignInDecision, SignInPolicy, Verdict, Waiting,
 };
 use guatiao_serde::Presentation;
 use guatiao_serde::text::json;
@@ -229,6 +229,54 @@ fn each_sign_in_model_round_trips_with_every_field_set() {
     let value = put.to_value().unwrap();
     let read = AccountPut::from_value(&value).unwrap();
     assert!(!read.reset && !read.unlock);
+    assert_eq!(read.intent, None, "an old put means either");
+    for intent in [PutIntent::Create, PutIntent::Change] {
+        let meant = AccountPut {
+            name: "alice".to_owned(),
+            intent: Some(intent),
+            ..AccountPut::default()
+        };
+        let value = meant.to_value().unwrap();
+        assert_eq!(AccountPut::from_value(&value).unwrap(), meant);
+    }
+    let value = AccountPut {
+        intent: Some(PutIntent::Create),
+        ..AccountPut::default()
+    }
+    .to_value()
+    .unwrap();
+    let map = Map::try_from(value).unwrap();
+    assert_eq!(map.get("intent"), Some(&Value::from("create")));
+}
+
+/// An account that cannot be read says so, and one that can says nothing: an old host reads
+/// both.
+#[test]
+fn an_unreadable_account_says_so_and_a_read_one_writes_nothing() {
+    let read = AccountInfo {
+        id: "a".to_owned(),
+        name: "alice".to_owned(),
+        ..AccountInfo::default()
+    };
+    let map = Map::try_from(read.to_value().unwrap()).unwrap();
+    assert_eq!(map.get("unreadable"), None, "left out when absent");
+    assert!(!read.is_unreadable());
+    let lost = AccountInfo::unreadable_at("bob");
+    assert!(lost.is_unreadable());
+    assert_eq!((lost.name.as_str(), lost.id.as_str()), ("bob", ""));
+    let value = lost.to_value().unwrap();
+    assert_eq!(AccountInfo::from_value(&value).unwrap(), lost);
+    let map = Map::try_from(value).unwrap();
+    assert_eq!(map.get("unreadable"), Some(&Value::from(true)));
+}
+
+/// `taken` is told apart from every other refusal, as `busy` is.
+#[test]
+fn a_taken_name_is_its_own_refusal() {
+    use coqui_access::error::{ambiguous, busy, is_taken, taken};
+    assert!(is_taken(&taken()));
+    assert!(!is_taken(&busy()) && !is_taken(&ambiguous()));
+    assert!(!coqui_access::error::is_busy(&taken()));
 }
 
 /// A passkey sign-in's models round-trip, an attempt written before `challenge` existed still

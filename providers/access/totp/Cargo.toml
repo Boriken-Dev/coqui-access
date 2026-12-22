@@ -21,3 +21,9 @@ percent-encoding.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+
+[dev-dependencies]
+# A sealed table of a database, read again under another key.
+coqui-access-kit = { workspace = true, features = ["db"] }
+coqui-db = { workspace = true, features = ["records", "databases"] }
+tempfile.workspace = true

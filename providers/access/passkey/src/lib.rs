@@ -24,10 +24,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use coqui_access::PutIntent;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::{
     AccountInfo, AccountPut, Accounts, Directory, Limit, Person, PutOutcome, Waiting,
 };
+use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys, secret, unix_now,
 };
@@ -692,6 +694,9 @@ impl Passkeys {
             .accounts
             .get(&account.name)
             .map_err(|reason| reason.reading("passkey table"))?;
+        // Confirming checks again, in the write that makes the account.
+        check_intent(account.intent, held.is_some())
+            .map_err(|reason| reason.writing("passkey table"))?;
         let (id, exclude) = match &held {
             Some(held) => (
                 held.id.clone(),
@@ -736,6 +741,10 @@ impl Passkeys {
         if !self.max_response_bytes.allows(text.len()) {
             return Err(ProviderError::bad_value("that answer is too large"));
         }
+        // An account held that cannot be read takes no passkey: could not find out.
+        self.accounts
+            .get(&account.name)
+            .map_err(|reason| reason.reading("passkey table"))?;
         let entry = self
             .pending
             .get(&account.name)
@@ -793,12 +802,15 @@ impl Passkeys {
         self.accounts
             .put_with(|records| {
                 if records
+                    .readable()
                     .iter()
                     .any(|held| held.credentials.iter().any(|own| own.id == credential_id))
                 {
                     return Err(SourceError::invalid("that passkey is already registered"));
                 }
-                let mut next = match records.iter().find(|held| held.name == entry.name) {
+                let current = records.key(&entry.name)?;
+                check_intent(account.intent, current.is_some())?;
+                let mut next = match current {
                     Some(held) if held.id != entry.id => {
                         return Err(SourceError::invalid(
                             "the account changed since the registration began",
@@ -835,7 +847,7 @@ impl Passkeys {
         {
             return Err(ProviderError::bad_value("those groups are not valid"));
         }
-        self.edit(&account.name, |held| {
+        self.edit(&account.name, account.intent, |held| {
             if let Some(disabled) = account.disabled {
                 held.disabled = disabled;
             }
@@ -851,11 +863,13 @@ impl Passkeys {
     fn edit(
         &self,
         name: &str,
+        intent: Option<PutIntent>,
         change: impl FnOnce(&mut PasskeyAccount) -> Result<(), SourceError>,
     ) -> Result<PutOutcome, ProviderError> {
         let found = self
             .accounts
             .update_one(name, |current| {
+                check_intent(intent, current.is_some())?;
                 let Some(current) = current else {
                     return Ok((None, false));
                 };
@@ -872,13 +886,30 @@ impl Passkeys {
     }
 
     /// An administrator's reset: every passkey and any registration waiting go; the account
-    /// stays, so its id and groups do.
+    /// stays, so its id and groups do. An account whose record cannot be read goes whole,
+    /// since nothing of it can be kept: the way out for an administrator whose sealing key is
+    /// gone.
     fn reset(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
+        let held = match self.accounts.get(&account.name) {
+            Ok(held) => Some(held.is_some()),
+            Err(SourceError::Unreadable) => None,
+            Err(reason) => return Err(reason.reading("passkey table")),
+        };
+        if account.intent.is_some() {
+            check_intent(account.intent, held.unwrap_or(true))
+                .map_err(|reason| reason.writing("passkey table"))?;
+        }
         let waiting = self
             .pending
             .remove(&account.name)
             .map_err(|reason| reason.writing("passkey table"))?;
-        match self.edit(&account.name, |held| {
+        if held.is_none() {
+            self.accounts
+                .remove(&account.name)
+                .map_err(|reason| reason.writing("passkey table"))?;
+            return Ok(PutOutcome::default());
+        }
+        match self.edit(&account.name, account.intent, |held| {
             held.credentials.clear();
             Ok(())
         }) {
@@ -893,8 +924,13 @@ impl Passkeys {
     }
 
     /// Takes one passkey away.
-    fn remove_credential(&self, name: &str, id: &str) -> Result<PutOutcome, ProviderError> {
-        self.edit(name, |held| {
+    fn remove_credential(
+        &self,
+        name: &str,
+        intent: Option<PutIntent>,
+        id: &str,
+    ) -> Result<PutOutcome, ProviderError> {
+        self.edit(name, intent, |held| {
             let before = held.credentials.len();
             held.credentials.retain(|credential| credential.id != id);
             if held.credentials.len() == before {
@@ -916,7 +952,7 @@ impl Passkeys {
         if !self.limits.allows_display_name(&label) {
             return Err(ProviderError::bad_value("that label is not valid"));
         }
-        self.edit(&account.name, |held| {
+        self.edit(&account.name, account.intent, |held| {
             let Some(credential) = held
                 .credentials
                 .iter_mut()
@@ -934,7 +970,9 @@ impl Accounts for Passkeys {
     fn accounts(&self) -> Result<Vec<coqui_access::AccountInfo>, ProviderError> {
         self.accounts
             .read(|records| {
-                records
+                // An account that cannot be read is listed too, enrolled and refused.
+                Ok(records
+                    .readable()
                     .iter()
                     .map(|record| AccountInfo {
                         id: record.id.clone(),
@@ -945,7 +983,8 @@ impl Accounts for Passkeys {
                         credentials: Some(record.credentials.iter().map(ceremony::info).collect()),
                         ..AccountInfo::default()
                     })
-                    .collect()
+                    .chain(records.unreadable().iter().map(AccountInfo::unreadable_at))
+                    .collect())
             })
             .map_err(|reason| reason.reading("passkey table"))
     }
@@ -983,7 +1022,7 @@ impl Accounts for Passkeys {
             Some(text) if text.starts_with('{') => self.confirm(&account, text),
             Some(text) => {
                 if let Some(id) = text.strip_prefix("remove:") {
-                    self.remove_credential(&account.name, id)
+                    self.remove_credential(&account.name, account.intent, id)
                 } else if let Some(id) = text.strip_prefix("label:") {
                     self.label_credential(&account, id)
                 } else {
@@ -994,7 +1033,7 @@ impl Accounts for Passkeys {
             }
             None if account.disabled.is_some() || account.groups.is_some() => self.change(&account),
             // An unlock has nothing to clear; it must not begin a registration.
-            None if account.unlock => self.edit(&account.name, |_| Ok(())),
+            None if account.unlock => self.edit(&account.name, account.intent, |_| Ok(())),
             None => self.begin(&account),
         }
     }
@@ -1021,14 +1060,21 @@ impl Accounts for Passkeys {
     fn waiting(&self) -> Result<Vec<Waiting>, ProviderError> {
         self.pending
             .read(|entries| {
-                entries
+                // A registration waiting that cannot be read is listed by its name, unseen.
+                Ok(entries
+                    .readable()
                     .iter()
                     .map(|entry| Waiting {
                         shown: entry.name.clone(),
                         peer: None,
                         seen_unix: Some(entry.created_unix),
                     })
-                    .collect()
+                    .chain(entries.unreadable().iter().map(|key| Waiting {
+                        shown: key.clone(),
+                        peer: None,
+                        seen_unix: None,
+                    }))
+                    .collect())
             })
             .map_err(|reason| reason.reading("passkey table"))
     }
@@ -1039,24 +1085,22 @@ impl Directory for Passkeys {
     fn lookup(&self, lookup: coqui_access::Lookup) -> Result<Option<Person>, ProviderError> {
         self.accounts
             .read(|records| {
-                records
-                    .iter()
-                    .find(|record| {
-                        !record.disabled
-                            && match lookup.by.as_str() {
-                                "id" => record.id == lookup.value,
-                                "name" => record.name == lookup.value,
-                                _ => false,
-                            }
-                    })
-                    .map(|record| Person {
-                        id: record.id.clone(),
-                        name: record.name.clone(),
-                        display_name: record.display_name.clone(),
-                        email: None,
-                        groups: record.groups.clone(),
-                        attributes: Default::default(),
-                    })
+                // A record that cannot be read may be the one asked for: never `None` then.
+                let found = match lookup.by.as_str() {
+                    "name" => records
+                        .key(&lookup.value)?
+                        .filter(|record| !record.disabled),
+                    "id" => records.find(|record| !record.disabled && record.id == lookup.value)?,
+                    _ => None,
+                };
+                Ok(found.map(|record| Person {
+                    id: record.id.clone(),
+                    name: record.name.clone(),
+                    display_name: record.display_name.clone(),
+                    email: None,
+                    groups: record.groups.clone(),
+                    attributes: Default::default(),
+                }))
             })
             .map_err(|reason| reason.reading("passkey table"))
     }

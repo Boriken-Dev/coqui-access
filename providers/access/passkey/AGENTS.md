@@ -86,6 +86,11 @@ than required, `resident_key` other than required, `allow_subdomains`, `allow_an
 
 ## Registering (`Accounts::put`)
 
+- `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
+  it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's
+  lock (`check_intent`), so two creates of one name make one account. Beginning checks
+  too, and confirming checks again; every path that changes an account (`disabled`, `groups`, `reset`, `remove:`,
+  `label:`, `unlock`) refuses `create` of a held name.
 - No `secret`, `disabled`, `groups` or `reset`: begins a registration for `name`, replacing one
   waiting. The answer's `secret` is the options for `navigator.credentials.create` as JSON text, once.
   `display_name` is what the browser shows (the name when absent). The account's passkeys are excluded
@@ -133,6 +138,23 @@ than required, `resident_key` other than required, `allow_subdomains`, `allow_an
   passkey is disabled until it is removed, with `Refuse` it is only refused. Passkeys that sync
   report 0 and are not checked.
 - The provider does **not** throttle answers: the consumer's per-address throttle counts each one.
+
+## A record that cannot be read
+
+A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
+no longer given, say). The provider never answers "no such account" for it:
+
+- `accounts()` lists it under its key (the name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, no `credentials`.
+  A host treats it as enrolled and refused. `waiting()` lists an unreadable registration by its name with no `seen_unix`.
+- A challenge for that name, `lookup` by `name` of it and by `id` finding nobody while the table holds one, beginning or
+  confirming a registration, `disabled`, `groups`, `unlock`, `remove:<id>` and `label:<id>` for it are `GUATIAO_ERR_INTERNAL`
+  (could not find out), never `NOT_FOUND`, `None` or `Unknown`.
+- A passkey presented with no name whose user handle matches no account read, while the table holds one it cannot read, is
+  `GUATIAO_ERR_INTERNAL`.
+- An administrator gets out of it: `reset` of that name removes the account whole (its id and groups cannot be kept), and
+  `remove` takes it.
+- `PasskeyAccount` (each passkey's `key`, part `credential:<id>`: no secret, but sealed it cannot be swapped or wound back),
+  `PendingRegistration` and `Ceremony` (part `state`) implement the kit's `Sealable`.
 
 ## Gotchas
 

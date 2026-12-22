@@ -35,3 +35,20 @@ pub const AMBIGUOUS: &str = "the lookup finds more than one account";
 pub fn is_ambiguous(error: &ProviderError) -> bool {
     error.status == Status::GUATIAO_ERR_BAD_VALUE && error.message() == AMBIGUOUS
 }
+
+/// What a provider answers when a put meant to make an account ([`PutIntent::Create`]) names
+/// one that is already there: a `bad_value` carrying [`TAKEN`], so no kind has to change for
+/// it. Nothing of the account that holds the name is changed.
+///
+/// [`PutIntent::Create`]: crate::PutIntent::Create
+pub fn taken() -> ProviderError {
+    ProviderError::new(Status::GUATIAO_ERR_BAD_VALUE, TAKEN)
+}
+
+/// The message of [`taken`].
+pub const TAKEN: &str = "the name is taken";
+
+/// Whether `error` is [`taken`].
+pub fn is_taken(error: &ProviderError) -> bool {
+    error.status == Status::GUATIAO_ERR_BAD_VALUE && error.message() == TAKEN
+}

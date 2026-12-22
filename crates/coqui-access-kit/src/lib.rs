@@ -7,7 +7,10 @@
 //! | [`mod@matcher`] | [`matcher::Matcher`]: a lookup's claims to a directory account, by templates and LDAP filters with every value escaped. |
 //! | [`mod@pins`] | [`pins::PinSource`], a per-user [`pins::AuthorizedFile`] and a [`pins::TablePins`]: where an account's pinned certificates live. |
 //! | [`mod@pick`] | [`pick::pick`]: which account a credential's named fields (a certificate's SANs, subject, fingerprint) name. |
+//! | [`mod@seal`] | [`Sealer`]: a record's secrets sealed with AES-256-GCM for their place, under keys that can be changed. |
 //! | [`mod@secret`] | Generate a prefixed 256-bit secret, hash it with optional domain separation, compare in constant time. |
+//! | `db` | Feature `db`: `AccessTables` and `DbTable`, every kind's records in one database through coqui-db's records, with `remove_account`. |
+//! | [`mod@throttle`] | [`Throttle`]: how often a sign-in may be tried, by address, network, account, known device and person, in this process or on a shared table; [`Devices`] marks a device that signed in. |
 //! | `file` | Feature `file`: atomic private (`0600`) writes, bounded reads, change stamps, and `FileTable`, a table kept in one file in any serde format the caller supplies. |
 //!
 //! The kit names no format. A table kept in a file takes the caller's serde codec; a SQL
@@ -25,6 +28,9 @@
 #[cfg(feature = "cache")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cache")))]
 pub mod cache;
+#[cfg(feature = "db")]
+#[cfg_attr(docsrs, doc(cfg(feature = "db")))]
+pub mod db;
 #[cfg(feature = "file")]
 #[cfg_attr(docsrs, doc(cfg(feature = "file")))]
 pub mod file;
@@ -33,8 +39,10 @@ pub mod matcher;
 pub mod pick;
 pub mod pins;
 pub mod record;
+pub mod seal;
 pub mod secret;
 pub mod table;
+pub mod throttle;
 
 #[cfg(feature = "cache")]
 pub use cache::{CacheOptions, CacheSetting, Cached};
@@ -43,7 +51,9 @@ pub use hash::{
     is_password_hash, verify_key, verify_password,
 };
 pub use record::RecordLimits;
+pub use seal::{SealError, Sealable, Sealer};
 pub use table::{
-    Keyed, MemoryTable, Reloading, Revision, Snapshot, SourceError, Table, Update, UpdateOne,
-    check_field, check_keys, unix_now,
+    Keyed, MemoryTable, Records, Reloading, Revision, Snapshot, SourceError, Table, Update,
+    UpdateOne, check_field, check_intent, check_keys, unix_now,
 };
+pub use throttle::{Devices, Throttle, ThrottleLimits};

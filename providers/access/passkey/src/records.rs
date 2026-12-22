@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
-use coqui_access_kit::Keyed;
+use coqui_access_kit::{Keyed, Sealable};
 
 /// One account and its passkeys, keyed by [`name`](PasskeyAccount::name).
 ///
@@ -41,6 +41,23 @@ pub struct PasskeyAccount {
 impl Keyed for PasskeyAccount {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+}
+
+/// Each passkey's `key`, part `credential:<id>`, so a `DbTable` sealed for the host keeps them
+/// sealed: a public key is no secret, but sealed it cannot be swapped or its counter wound
+/// back by whoever can write the table without the sealing key.
+impl Sealable for PasskeyAccount {
+    fn secrets_mut(&mut self) -> Vec<(Cow<'_, str>, &mut String)> {
+        self.credentials
+            .iter_mut()
+            .map(|credential| {
+                (
+                    Cow::Owned(format!("credential:{}", credential.id)),
+                    &mut credential.key,
+                )
+            })
+            .collect()
     }
 }
 
@@ -114,6 +131,13 @@ impl Keyed for PendingRegistration {
     }
 }
 
+/// The verifier's state, part `state`, which holds the registration's challenge.
+impl Sealable for PendingRegistration {
+    fn secrets_mut(&mut self) -> Vec<(Cow<'_, str>, &mut String)> {
+        vec![(Cow::Borrowed("state"), &mut self.state)]
+    }
+}
+
 impl fmt::Debug for PendingRegistration {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -145,6 +169,13 @@ pub struct Ceremony {
 impl Keyed for Ceremony {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.challenge)
+    }
+}
+
+/// The verifier's state, part `state`, which holds the sign-in's challenge.
+impl Sealable for Ceremony {
+    fn secrets_mut(&mut self) -> Vec<(Cow<'_, str>, &mut String)> {
+        vec![(Cow::Borrowed("state"), &mut self.state)]
     }
 }
 

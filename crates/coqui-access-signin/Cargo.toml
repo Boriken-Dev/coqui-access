@@ -21,6 +21,15 @@ guatiao-builder.workspace = true
 test-support = []
 
 [dev-dependencies]
+# A host's sign-in over a password and a one-time code kept in a sealed database (tests/unreadable_factor.rs).
+coqui-access-kit = { workspace = true, features = ["db"] }
+coqui-access-password = { path = "../../providers/access/password" }
+coqui-access-totp = { path = "../../providers/access/totp" }
+coqui-db = { workspace = true, features = ["records", "databases"] }
+data-encoding.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+tempfile.workspace = true
 coqui-access-signin = { path = ".", features = ["test-support"] }
 guatiao-serde = { workspace = true, features = ["json"] }
 serde_json.workspace = true
