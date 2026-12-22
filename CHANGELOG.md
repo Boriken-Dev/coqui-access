@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::session`: standing sessions a sign-in leaves behind.** `Sessions` issues `<id>.<secret>` tokens once
+  (keeping only a domain-separated SHA-256 digest in `SessionRecord`, compared in constant time), checks tokens (`check`)
+  and verified session ids (`standing`) by reading one record without writing, updates `seen` off the request (`touch`
+  when `StandingSession::is_due` asks one caller per interval), sweeps expired records and stale in-process entries
+  (`sweep`, and at most once an hour during `issue`), enforces `SessionLimits` (`lasts_s` 43,200 s, `idle_s` none, at least
+  one required, and `per_person` 20 with programs counted apart), supports `resume` policy re-evaluation and
+  `password_within`, and ends sessions by token (`end`), id (`end_id`) or sign-in step (`end_all` with `Which`).
+- **`coqui_access_kit::cookie`: session cookies and own-page origin checks.** `SessionCookie` builds `Set-Cookie` values for
+  `__Host-` (`Path=/`) and `__Secure-` cookies (`HttpOnly`, `Secure`, `SameSite=Strict` or `SameSite=None; Partitioned`) and
+  reads a cookie from request headers while returning `None` if sent more than once; `own_page` checks that `Origin`
+  appears once and matches the host's own origins and that `Sec-Fetch-Site`, when sent, is `same-origin`.
+- **`Table::of_account` and `Table::remove_account`** (with `MemoryTable` and indexed `DbTable` implementations, including
+  unreadable rows on `remove_account`).
+- A `DbTable` refuses a key or an account holding a NUL (`Invalid`), and finds nothing for one, on every database. PostgreSQL
+  answered such a name with `Unavailable`.
+
 - **`coqui_access_ldap::test_support::LdapStandIn`, a directory stand-in for tests, behind the Cargo feature `test-support`.** It listens on
   a loopback port the system picks, speaks no TLS, and answers a simple bind and a search: `with_people` checks a bind against the entry's
   password (an unknown name answers as a wrong password does) and answers equality and presence filters joined by and, or and not, under

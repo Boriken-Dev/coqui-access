@@ -11,6 +11,8 @@
 //! | [`mod@secret`] | Generate a prefixed 256-bit secret, hash it with optional domain separation, compare in constant time. |
 //! | `db` | Feature `db`: `AccessTables` and `DbTable`, every kind's records in one database through coqui-db's records, with `remove_account`. |
 //! | [`mod@throttle`] | [`Throttle`]: how often a sign-in may be tried, by address, network, account, known device and person, in this process or on a shared table; [`Devices`] marks a device that signed in. |
+//! | [`mod@session`] | [`session::Sessions`]: sessions a sign-in leaves behind, checked by reading one record, ended by time, sign-out or cause. |
+//! | [`mod@cookie`] | [`cookie::SessionCookie`] and [`cookie::own_page`]: `Set-Cookie` formatting, duplicate-refusing cookie reads, and `Origin`/`Sec-Fetch-Site` checks. |
 //! | `file` | Feature `file`: atomic private (`0600`) writes, bounded reads, change stamps, and `FileTable`, a table kept in one file in any serde format the caller supplies. |
 //!
 //! The kit names no format. A table kept in a file takes the caller's serde codec; a SQL
@@ -28,6 +30,7 @@
 #[cfg(feature = "cache")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cache")))]
 pub mod cache;
+pub mod cookie;
 #[cfg(feature = "db")]
 #[cfg_attr(docsrs, doc(cfg(feature = "db")))]
 pub mod db;
@@ -41,6 +44,7 @@ pub mod pins;
 pub mod record;
 pub mod seal;
 pub mod secret;
+pub mod session;
 pub mod table;
 pub mod throttle;
 

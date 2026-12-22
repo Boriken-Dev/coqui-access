@@ -393,6 +393,41 @@ pub trait Table<T>: Send + Sync {
         }
         Ok(removed)
     }
+
+    /// Every readable record whose [`Keyed::account`] is `account`.
+    ///
+    /// The default loads every record and keeps those that match; a table indexed by account
+    /// overrides it to read only theirs.
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Table::load).
+    fn of_account(&self, account: &str) -> Result<Vec<T>, SourceError>
+    where
+        T: Keyed,
+    {
+        Ok(self
+            .load()?
+            .records
+            .into_iter()
+            .filter(|record| record.account().as_deref() == Some(account))
+            .collect())
+    }
+
+    /// Removes every record whose [`Keyed::account`] is `account` (unreadable ones included
+    /// when the table keeps whose each row is), and answers how many went.
+    ///
+    /// The default calls [`remove_where`](Table::remove_where).
+    ///
+    /// # Errors
+    ///
+    /// As [`remove_where`](Table::remove_where).
+    fn remove_account(&self, account: &str) -> Result<usize, SourceError>
+    where
+        T: Keyed,
+    {
+        self.remove_where(&mut |record| record.account().as_deref() == Some(account))
+    }
 }
 
 /// A table kept in memory, built in code. It is writable and its revision counts the
@@ -514,6 +549,29 @@ impl<T: Keyed + Clone + Send> Table<T> for MemoryTable<T> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let before = state.1.len();
         state.1.retain(|record| !condition(record));
+        let removed = before - state.1.len();
+        if removed > 0 {
+            state.0 += 1;
+        }
+        Ok(removed)
+    }
+
+    fn of_account(&self, account: &str) -> Result<Vec<T>, SourceError> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(state
+            .1
+            .iter()
+            .filter(|record| record.account().as_deref() == Some(account))
+            .cloned()
+            .collect())
+    }
+
+    fn remove_account(&self, account: &str) -> Result<usize, SourceError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = state.1.len();
+        state
+            .1
+            .retain(|record| record.account().as_deref() != Some(account));
         let removed = before - state.1.len();
         if removed > 0 {
             state.0 += 1;
@@ -1136,5 +1194,76 @@ mod tests {
         ] {
             assert_eq!(answer.status, Status::GUATIAO_ERR_INTERNAL);
         }
+    }
+
+    #[test]
+    fn of_account_and_remove_account_filter_by_account_in_default_and_memory_table() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Item {
+            id: &'static str,
+            owner: Option<&'static str>,
+        }
+        impl Keyed for Item {
+            fn key(&self) -> Cow<'_, str> {
+                Cow::Borrowed(self.id)
+            }
+            fn account(&self) -> Option<Cow<'_, str>> {
+                self.owner.map(Cow::Borrowed)
+            }
+        }
+        let records = [
+            Item {
+                id: "1",
+                owner: Some("alice"),
+            },
+            Item {
+                id: "2",
+                owner: Some("bob"),
+            },
+            Item {
+                id: "3",
+                owner: None,
+            },
+            Item {
+                id: "4",
+                owner: Some("alice"),
+            },
+        ];
+
+        // Default implementations on a minimal Table.
+        struct Plain(MemoryTable<Item>);
+        impl Table<Item> for Plain {
+            fn load(&self) -> Result<Snapshot<Item>, SourceError> {
+                self.0.load()
+            }
+            fn remove(&self, key: &str) -> Result<bool, SourceError> {
+                self.0.remove(key)
+            }
+        }
+        let plain = Plain(MemoryTable::from_records(records.clone()));
+        assert_eq!(
+            plain.of_account("alice").unwrap(),
+            [records[0].clone(), records[3].clone()]
+        );
+        assert!(plain.of_account("nobody").unwrap().is_empty());
+        assert_eq!(plain.remove_account("alice").unwrap(), 2);
+        assert_eq!(
+            plain.load().unwrap().records,
+            [records[1].clone(), records[2].clone()]
+        );
+
+        // MemoryTable overrides.
+        let mem = MemoryTable::from_records(records.clone());
+        let before = mem.load().unwrap().revision;
+        assert_eq!(
+            mem.of_account("alice").unwrap(),
+            [records[0].clone(), records[3].clone()]
+        );
+        assert_eq!(mem.remove_account("nobody").unwrap(), 0);
+        assert_eq!(mem.load().unwrap().revision, before);
+        assert_eq!(mem.remove_account("alice").unwrap(), 2);
+        let after = mem.load().unwrap();
+        assert_ne!(after.revision, before);
+        assert_eq!(after.records, [records[1].clone(), records[2].clone()]);
     }
 }

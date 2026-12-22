@@ -493,7 +493,11 @@ struct OldRevision {
     revision: i64,
 }
 
-on_both!(tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key);
+on_both!(
+    tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key,
+    of_account_and_remove_account_use_account_index_and_handle_unreadable,
+    a_nul_in_a_key_or_an_account_is_refused_and_finds_nothing,
+);
 
 fn tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key(db: &Db) {
     use coqui_db::records::Table as RecordTable;
@@ -540,4 +544,109 @@ fn tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key(db: &D
     let removed = tables.remove_account(&["ana", "id-ana"]).unwrap();
     assert_eq!(removed.total(), 1);
     assert_eq!(keys.load().unwrap().records, [account("ben")]);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, ToValue, FromValue)]
+#[map(crate = ::coqui_access::guatiao)]
+struct StrayOwned {
+    id: String,
+    owner: String,
+}
+
+impl Keyed for StrayOwned {
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(&self.owner))
+    }
+}
+
+fn of_account_and_remove_account_use_account_index_and_handle_unreadable(db: &Db) {
+    let tables = db.open();
+    let pins = tables.table::<Pin>(PINS);
+    let other_kind = tables.table::<Pin>("test:other_pins");
+    let pin = |id: &str, account: &str| Pin {
+        id: id.to_owned(),
+        account: account.to_owned(),
+    };
+    pins.put(pin("p1", "id-ana")).unwrap();
+    pins.put(pin("p2", "id-ana")).unwrap();
+    pins.put(pin("p3", "id-ben")).unwrap();
+    pins.put(pin("p4", "id-ana\nline")).unwrap();
+    other_kind.put(pin("p9", "id-ana")).unwrap();
+
+    // An unreadable row owned by id-ana and one owned by id-ben.
+    let stray = tables.table::<StrayOwned>(PINS);
+    stray
+        .put(StrayOwned {
+            id: "bad-ana".to_owned(),
+            owner: "id-ana".to_owned(),
+        })
+        .unwrap();
+    stray
+        .put(StrayOwned {
+            id: "bad-ben".to_owned(),
+            owner: "id-ben".to_owned(),
+        })
+        .unwrap();
+
+    assert_eq!(
+        pins.of_account("id-ana").unwrap(),
+        [pin("p1", "id-ana"), pin("p2", "id-ana")]
+    );
+    assert_eq!(pins.of_account("id-ben").unwrap(), [pin("p3", "id-ben")]);
+    assert_eq!(
+        pins.of_account("id-ana\nline").unwrap(),
+        [pin("p4", "id-ana\nline")]
+    );
+    assert!(pins.of_account("nobody").unwrap().is_empty());
+
+    let rev_before = pins.load().unwrap().revision;
+    let other_rev_before = other_kind.load().unwrap().revision;
+    assert_eq!(pins.remove_account("nobody").unwrap(), 0);
+    assert_eq!(pins.load().unwrap().revision, rev_before);
+
+    // Removes readable and unreadable rows for id-ana, leaving id-ben and other kinds.
+    assert_eq!(pins.remove_account("id-ana").unwrap(), 3);
+    assert_ne!(pins.load().unwrap().revision, rev_before);
+    assert_eq!(other_kind.load().unwrap().revision, other_rev_before);
+    assert!(pins.of_account("id-ana").unwrap().is_empty());
+    assert_eq!(pins.get("bad-ana"), Ok(None));
+    assert_eq!(pins.of_account("id-ben").unwrap(), [pin("p3", "id-ben")]);
+    assert_eq!(pins.get("bad-ben"), Err(SourceError::Unreadable));
+    assert_eq!(
+        other_kind.of_account("id-ana").unwrap(),
+        [pin("p9", "id-ana")]
+    );
+}
+
+fn a_nul_in_a_key_or_an_account_is_refused_and_finds_nothing(db: &Db) {
+    let tables = db.open();
+    let pins = tables.table::<Pin>(PINS);
+    let pin = |id: &str, account: &str| Pin {
+        id: id.to_owned(),
+        account: account.to_owned(),
+    };
+    pins.put(pin("p1", "ana")).unwrap();
+    let before = pins.load().unwrap();
+
+    for refused in [pin("p\0", "ana"), pin("p2", "ana\0")] {
+        let invalid = |answer| matches!(answer, Err(SourceError::Invalid(_)));
+        assert!(invalid(pins.put(refused.clone())));
+        assert!(invalid(pins.put_new(refused.clone())));
+        assert!(invalid(pins.replace(refused.clone())));
+        assert!(invalid(pins.update(&mut |_| Ok(Some(refused.clone())))));
+        assert!(invalid(
+            pins.update_one(&refused.id, &mut |_| Ok(Some(refused.clone())))
+        ));
+    }
+    assert_eq!(pins.get("p1\0"), Ok(None));
+    assert_eq!(pins.remove("p1\0"), Ok(false));
+    assert_eq!(pins.of_account("ana\0"), Ok(Vec::new()));
+    assert_eq!(pins.remove_account("ana\0"), Ok(0));
+    assert_eq!(tables.remove_account(&["ana\0"]).unwrap().total(), 0);
+    assert_eq!(pins.load().unwrap(), before);
+    assert_eq!(tables.remove_account(&["ana\0", "ana"]).unwrap().total(), 1);
 }

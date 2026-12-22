@@ -13,8 +13,7 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 
 MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
 `getrandom`, `hkdf`, `hmac`, `sha2`, `subtle` and `zeroize`. No feature adds a format crate: a caller supplies its own codec. No
-`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `file` (feature `file`); the main
-items of the first three, `seal` and `throttle` are re-exported at the root. Table errors are `SourceError`; codecs
+`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `session`, `cookie`, `file` (feature `file`); the main items of the first three, `seal` and `throttle` are re-exported at the root. Table errors are `SourceError`; codecs
 answer `CodecError`; helpers elsewhere return plain `String`s. None contains file contents or
 secrets.
 
@@ -341,7 +340,9 @@ pub trait Table<T>: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<T>, SourceError> where T: Keyed;   // default: load, find; override to read one record
     fn update_one(&self, key: &str, make: &mut UpdateOne<'_, T>) -> Result<(), SourceError> where T: Keyed;   // default: update, find
     fn replace(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // over an unreadable record too; default: remove, then put; DbTable in one write
-    fn remove_where(&self, condition: &mut dyn FnMut(&T) -> bool) -> Result<usize, SourceError> where T: Keyed;   // how many went; default: load, remove each match (a write apiece); MemoryTable and FileTable do it in one write, none when nothing matches
+    fn remove_where(&self, condition: &mut dyn FnMut(&T) -> bool) -> Result<usize, SourceError> where T: Keyed;   // how many went; default: load, remove each match (a write apiece); MemoryTable, FileTable and DbTable do it in one write, none when nothing matches
+    fn of_account(&self, account: &str) -> Result<Vec<T>, SourceError> where T: Keyed;   // default: load and filter; DbTable uses its account index
+    fn remove_account(&self, account: &str) -> Result<usize, SourceError> where T: Keyed;   // default: remove_where; DbTable removes unreadable rows of that account too
 }
 pub type Update<'a, T> = dyn FnMut(&[T]) -> Result<Option<T>, SourceError> + 'a;   // records read -> the record to put, or None
 pub type UpdateOne<'a, T> = dyn FnMut(Option<&T>) -> Result<Option<T>, SourceError> + 'a;   // the one record read -> the record to put, or None
@@ -423,7 +424,8 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
 ```
 
 - Columns: `access_records` is `(kind, key) -> record` (the record as a guatiao value, one nested column) and `account`
-  (nullable text, indexed, from `Keyed::account`); `access_revisions` is `kind -> revision`. No SQL: coqui-db's records make
+  (nullable text, indexed, from `Keyed::account`), and neither it nor the key holds a NUL: writing one is `Invalid`, and
+  asking for one finds nothing; `access_revisions` is `kind -> revision`. No SQL: coqui-db's records make
   and step them. A catalog that holds the two tables without `account` needs `step_account` at its next version.
 - Kinds are the host's names, `<product>:<what>`; the kit's own pieces take theirs as an argument.
 - Every change is one write transaction that first holds both tables' counters (`RecordTx::hold`, in name order), so
@@ -560,4 +562,101 @@ pub fn is_password_hash(stored: &str) -> bool;
 - `PasswordHasher::new` makes a dummy hash with the same costs; `verify(None, ..)` does the
   same work and answers `false`, so an unknown name costs what a wrong password does.
   `hash` rejects empty and over-long passwords; `verify_password` ignores them.
+
+## Sessions (`coqui_access_kit::session`)
+
+```rust
+pub const DEFAULT_LASTS_S: u64 = 43_200;
+pub const DEFAULT_PER_PERSON: u32 = 20;
+pub struct SessionLimits { pub lasts_s: Option<u64>, pub idle_s: Option<u64>, pub per_person: Option<u32> }
+    // Describe, Copy, PartialEq, Eq, non_exhaustive; DEFAULT and Default (43 200, None, 20); each key optional, `none` for no bound
+impl SessionLimits { pub const fn lasts_s(self, Option<u64>) -> Self; pub const fn idle_s(self, Option<u64>) -> Self;
+                     pub const fn per_person(self, Option<u32>) -> Self; }
+pub struct Marks { pub password_at: Option<i64>, pub certificate: Option<String>, pub passkey: Option<String>,
+                   pub code_made: Option<i64>, pub origin: Option<String> }   // Default, ToValue, FromValue, Schema, non_exhaustive; builders
+pub struct SignedIn { pub person: String, pub name: String, pub steps: Vec<Factor>, pub marks: Marks, pub program: bool }
+    // ToValue, FromValue, Schema, non_exhaustive; SignedIn::new(person, steps), .name(..), .marks(..), .program(bool)
+pub struct Session { pub id: String, pub signed_in: SignedIn, pub issued: i64, pub seen: i64, pub until: Option<i64> }
+pub struct SessionRecord;               // Keyed (account() Some(&signed_in.person)), ToValue, FromValue, Schema; Debug hides secret_hash
+pub enum SessionError { Unavailable(String), Refused(String) }   // Error
+pub enum Which<'a> { Every, EveryBut(&'a str), Password, Certificate { keep: Option<&'a str> }, Passkey(Option<&'a str>), Code }
+#[must_use] pub enum Checked { Stands(StandingSession), Gone }
+pub struct StandingSession;             // Clone; Debug hides person and marks
+impl StandingSession {
+    pub fn person(&self) -> &str; pub fn id(&self) -> &str; pub fn steps(&self) -> &[Factor];
+    pub fn marks(&self) -> &Marks; pub fn ends(&self) -> Option<i64>;
+    pub fn resume(&self, person: Person) -> SignInContext;
+    pub fn password_within(&self, secs: u64) -> bool;
+    pub fn is_due(&self) -> bool;
+}
+pub struct Sessions;
+impl Sessions {
+    pub fn new(table: Arc<dyn Table<SessionRecord>>, limits: SessionLimits) -> Result<Self, SessionError>;
+    pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
+    pub fn issue(&self, who: SignedIn) -> Result<(String, Session), SessionError>;
+    pub fn check(&self, token: &str) -> Result<Checked, SessionError>;
+    pub fn standing(&self, id: &str) -> Result<Checked, SessionError>;
+    pub fn touch(&self, id: &str, person: &str) -> Result<(), SessionError>;
+    pub fn sweep(&self) -> Result<usize, SessionError>;
+    pub fn list(&self, person: &str) -> Result<Vec<Session>, SessionError>;
+    pub fn end(&self, token: &str) -> Result<bool, SessionError>;
+    pub fn end_id(&self, person: &str, id: &str) -> Result<bool, SessionError>;
+    pub fn end_all(&self, person: &str, which: Which<'_>) -> Result<usize, SessionError>;
+}
+```
+
+- `Sessions::new` returns `Refused` when both `lasts_s` and `idle_s` are `None` (a session
+  must end some day) or when any limit is `Some(0)`. `issue` refuses a `person` holding a NUL.
+- **A session that stands is not yet a sign-in that stands.** `check` and `standing` confirm
+  only that the session was issued, has not ended and has not run out. Always look the person
+  up again and ask `SignInPolicy::decide` via `StandingSession::resume(person)`.
+- Tokens are `<id>.<secret>`, given once by `issue`; the table keeps only `secret::hash`
+  under domain `"session"`, compared in constant time. `standing(id)` skips the secret check
+  for a host that already verified who asks (its own verified bearer, or an open stream);
+  never pass an id a request merely claims.
+- `check`, `standing` and `list` only read; any table read error (`Unavailable`, `Invalid`,
+  `Unreadable`) answers `SessionError::Unavailable` (never `Gone` or `Refused`). An
+  unreadable record fails its own key with `Unavailable`, is omitted from `list`, and is
+  removed by `end_all(Every)` and `AccessTables::remove_account`.
+- `is_due` returns `true` for at most one caller in the process every `max(idle_s / 10, 60)`
+  seconds (or every 3,600 s when `idle_s` is `None`), and retries 60 s later if `touch`
+  fails. Call `touch` off the request thread; it moves `seen` only on a standing record of
+  that person and never revives an ended session. A host that never calls `touch` keeps the
+  session alive in this process, while another process on the table—or this process after a
+  restart—ends it at `idle_s`.
+- `issue` stores the new session first, then removes expired sessions of `person` and evicts
+  the oldest unused live sessions of the same `program` kind past `per_person` (programs and
+  pages counted apart). What cannot be removed then does not fail the sign-in and goes at the
+  next one. `issue` also calls `sweep` at most once an hour in the process and
+  ignores a sweep failure. `sweep` removes expired records (judged with the process's latest
+  use) in one `Table::remove_where` write, forgets them in memory, and forgets in-memory
+  entries no longer in the table.
+- Records whose `issued` or `seen` is more than 60 s ahead of the clock are `Gone`;
+  `password_within` is `false` for a future `password_at`. `Which` matches the recorded
+  `steps` (`Certificate { keep }` and `Passkey(Some)` narrow by `marks`).
+
+## Session cookies and origin checks (`coqui_access_kit::cookie`)
+
+```rust
+pub struct SessionCookie;               // Debug, Clone, PartialEq, Eq
+impl SessionCookie {
+    pub fn new(name: &str) -> Result<Self, String>;   // "__Host-" (Path=/) or "__Secure-" only; valid cookie name
+    pub fn path(self, path: &str) -> Result<Self, String>;   // "__Secure-" only; starts with `/`, no `;` or controls
+    pub fn partitioned(self) -> Self;                 // SameSite=None; Partitioned
+    pub fn set(&self, token: &str, lasts: Duration) -> String;
+    pub fn clear(&self) -> String;
+    pub fn read<'h>(&self, headers: &[(&str, &'h [u8])]) -> Option<&'h str>;   // None if sent twice
+}
+pub fn own_page(headers: &[(&str, &[u8])], own: &[&str]) -> bool;
+```
+
+- `SessionCookie::set` and `clear` always emit `HttpOnly; Secure` and `SameSite=Strict`
+  (or `SameSite=None; Partitioned` after `partitioned()`).
+- `read` matches `Cookie` header names without ASCII case and returns `None` if the named
+  cookie is absent, empty, non-UTF-8, or appears more than once (in one header or across
+  headers).
+- `own_page` requires `Origin` to appear exactly once, not be `null`, and match one of `own`
+  (scheme and host compared ASCII case-insensitively; default ports `:80`/`:443` normalized);
+  `Sec-Fetch-Site`, when present, must appear once with value `same-origin`. Pass only
+  origins the host vouches for, never an unchecked `Host` header.
 
