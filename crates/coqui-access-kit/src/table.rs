@@ -103,6 +103,13 @@ pub trait Keyed {
     /// What identifies this record in its table: a put with the same key replaces it.
     /// Borrowed when the record holds it as text, owned when it is written from a value.
     fn key(&self) -> Cow<'_, str>;
+
+    /// Whose record it is: the account's name or id, so everything of one account can be
+    /// removed at once. The key by default; a record of an account kept under another key (a
+    /// pin, a passkey, a session) answers its account's, and a record of nobody's `None`.
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(self.key())
+    }
 }
 
 /// All the records of a table at one [`Revision`], in the table's order.

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::db` (feature `db`): every kind's records in one database.** `AccessTables::declare` adds two tables to a
+  host's coqui-db records schema, `(kind, key) -> record` with whose account it is, and `kind -> revision`; `DbTable` is the `Table`
+  of one kind. Every change is one write transaction that holds both tables first, so writers in several processes on SQLite or
+  PostgreSQL lose no change and never deadlock; `changes_since` reads the revision alone, and a put that changes nothing leaves it.
+  `apart_from(kinds)` makes one name one account across kinds; `sealed(sealer)` keeps secrets sealed; a record that cannot be read
+  or opened is listed in `Snapshot::unreadable` and never written over. `Keyed::account` says whose a record is (the key by default),
+  and `AccessTables::remove_account(&[name, id])` takes every row of every kind of that account in one transaction and answers how
+  many of each kind went. `step_account` brings tables made before the `account` column. No SQL in this repository.
+
 - **`coqui_access_kit::seal`: a record's secrets sealed for their place.** `Sealer::new(keys)` seals with the first key and opens with
   any (a key is changed without rewriting at once); a key under 32 bytes is `SealError::WeakKey`, and no key seals and opens nothing
   (`NoKey`). AES-256-GCM (RustCrypto `aes-gcm`) under HKDF-SHA256 with the kit's own salt, which `derived_as(domain)` separates per

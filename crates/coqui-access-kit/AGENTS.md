@@ -8,6 +8,7 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 | Feature | Adds | Default |
 | --- | --- | --- |
 | `file` | module `file`: `FileTable`, `Codec`, `Source`, private writes; `serde` and `guatiao-serde` with no format feature | no |
+| `db` | module `db`: `AccessTables`, `DbTable`, `TableNames`, `Removed`; `coqui-db` with `records` and `databases` (SQLite, bundled, and PostgreSQL) | no |
 | `cache` | module `cache`: `Cached`, `CacheOptions`, `CacheSetting`; `moka` (`sync` only) | no |
 
 MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
@@ -316,7 +317,8 @@ impl SourceError {
                                                            // Missing NOT_FOUND, else INTERNAL
 }
 pub struct Revision;                    // Copy, Eq, Ord, Default; Revision::new(u64), .get()
-pub trait Keyed { fn key(&self) -> Cow<'_, str>; }   // borrowed when held as text, owned when written from a value
+pub trait Keyed { fn key(&self) -> Cow<'_, str>;    // borrowed when held as text, owned when written from a value
+                 fn account(&self) -> Option<Cow<'_, str>>; }   // whose it is; default Some(key), None for nobody's
 pub struct Snapshot<T> { pub revision: Revision, pub records: Vec<T>, pub unreadable: Vec<String> }   // non_exhaustive; Snapshot::new (none unreadable)
 pub trait Table<T>: Send + Sync {
     fn load(&self) -> Result<Snapshot<T>, SourceError>;
@@ -374,6 +376,50 @@ pub fn unix_now() -> i64;                                    // whole seconds si
 - A provider maps a table error with `reading` where it only reads (a table it cannot read
   means "could not find out", never "no") and with `writing` where it puts, removes or opens
   a table from configuration.
+
+## Records in a database (`coqui_access_kit::db`, feature `db`)
+
+```rust
+pub struct TableNames { pub records: String, pub revisions: String }   // non_exhaustive; Default "access_records", "access_revisions"; new(records, revisions)
+pub struct AccessTables;                                                // Clone; Debug names the tables
+impl AccessTables {
+    pub fn declare(schema: RecordSchemaBuilder, names: &TableNames) -> RecordSchemaBuilder;   // the two tables, in the host's schema
+    pub fn step_account(schema: RecordSchemaBuilder, names: &TableNames, version: i64) -> RecordSchemaBuilder;
+        // tables made before `account`: the column (empty) and its index, at the host's `version`
+    pub fn new(store: Arc<coqui_db::records::Store>, names: TableNames) -> Self;
+    pub fn table<T>(&self, kind: &'static str) -> DbTable<T>;
+    pub fn remove_account(&self, known_as: &[&str]) -> Result<Removed, SourceError>;
+}
+pub struct Removed { pub kinds: BTreeMap<String, u64> }               // non_exhaustive; total()
+pub struct DbTable<T>;                                                  // Clone; Debug: kind, kinds apart, sealed
+impl<T> DbTable<T> {
+    pub fn apart_from(self, kinds: &[&'static str]) -> Self;            // a key another of `kinds` holds is Taken for a new record
+    pub fn sealed(self, sealer: Arc<Sealer>) -> Self where T: Sealable;
+    pub fn kind(&self) -> &'static str;
+}
+impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
+```
+
+- Columns: `access_records` is `(kind, key) -> record` (the record as a guatiao value, one nested column) and `account`
+  (nullable text, indexed, from `Keyed::account`); `access_revisions` is `kind -> revision`. No SQL: coqui-db's records make
+  and step them. A catalog that holds the two tables without `account` needs `step_account` at its next version.
+- Kinds are the host's names, `<product>:<what>`; the kit's own pieces take theirs as an argument.
+- Every change is one write transaction that first holds both tables' counters (`RecordTx::hold`, in name order), so
+  writers in any number of processes queue and never deadlock, `apart_from` in both directions included, on SQLite and
+  PostgreSQL. A change moves the kind's revision by one; a put of the record already there (compared opened, for a
+  sealed table) or a removal of nothing leaves it. `changes_since` reads the revision alone; `load` reads the revision and
+  the records in one read transaction.
+- A row that does not read as `T`, whose key is not its record's, or that does not open is unreadable: listed in
+  `Snapshot::unreadable` and left out of `records`; `get` of its key is `Invalid`; `put_new` on it `Taken`; `put`,
+  `update_one` and an `update` answering it are `Invalid`; `remove` takes it.
+- `apart_from(kinds)`: a record whose key one of `kinds` holds is `Taken` when it would be new here (`put`, `put_new`,
+  `update`, `update_one`), so one name is one account across keys and passwords.
+- `sealed(sealer)`: each secret `Sealable` names is sealed for `kind`, the key and its part before it is written and
+  opened as it is read. A sealer with no key makes every read and write `Unavailable`; a secret is never kept in the clear.
+- `remove_account(known_as)`: every row of every kind whose `account` is one of `known_as` (pass the account's name and its
+  id), and every row with no `account` whose key is (a row written before the column, where the key stood for it), in one
+  write transaction; answers the rows taken by kind and moves each such kind's revision. The host lists no kinds.
+- Errors: a database failure is `Unavailable("the database: <coqui-db's message>")`, which never quotes a value.
 
 ## Hashing (`coqui_access_kit::hash`) - use these with your own data
 

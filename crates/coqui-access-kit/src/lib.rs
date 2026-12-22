@@ -9,6 +9,7 @@
 //! | [`mod@pick`] | [`pick::pick`]: which account a credential's named fields (a certificate's SANs, subject, fingerprint) name. |
 //! | [`mod@seal`] | [`Sealer`]: a record's secrets sealed with AES-256-GCM for their place, under keys that can be changed. |
 //! | [`mod@secret`] | Generate a prefixed 256-bit secret, hash it with optional domain separation, compare in constant time. |
+//! | `db` | Feature `db`: `AccessTables` and `DbTable`, every kind's records in one database through coqui-db's records, with `remove_account`. |
 //! | `file` | Feature `file`: atomic private (`0600`) writes, bounded reads, change stamps, and `FileTable`, a table kept in one file in any serde format the caller supplies. |
 //!
 //! The kit names no format. A table kept in a file takes the caller's serde codec; a SQL
@@ -26,6 +27,9 @@
 #[cfg(feature = "cache")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cache")))]
 pub mod cache;
+#[cfg(feature = "db")]
+#[cfg_attr(docsrs, doc(cfg(feature = "db")))]
+pub mod db;
 #[cfg(feature = "file")]
 #[cfg_attr(docsrs, doc(cfg(feature = "file")))]
 pub mod file;
