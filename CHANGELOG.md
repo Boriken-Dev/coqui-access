@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_signin::enrolment`: whether a person has a factor, asked in one place.** It answers `Enrolled`, `Reset`,
+  `NotEnrolled` or `CannotTell` for the account stored under a key, so an account its provider cannot read is never taken for
+  none, which would let a password alone be enough. `unreadable` lists such accounts for an administrator, and
+  `AccountInfo::unreadable_at` gives the account's key as its `id` too.
 - **`Throttle::keyed(key)`: names kept as keyed digests.** HMAC-SHA256 through `secret::mac` under a key of at least 32 bytes
   (`SealError::WeakKey` under it). Without it a name is kept as its plain SHA-256, and whoever steals a shared table can guess a
   password typed as a name from it; every process sharing a table needs the same key. `Devices` compares the account a mark is
