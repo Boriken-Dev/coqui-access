@@ -62,6 +62,7 @@ fn by_email(address: &str, der: &[u8]) -> Verdict {
         by: "email".to_owned(),
         value: address.to_owned(),
         claims: Some(claims_of(der)),
+        ..Lookup::default()
     })
 }
 
@@ -112,6 +113,7 @@ fn the_default_account_answers_the_claims_and_an_ip_in_a_dns_name_counts() {
             by: "claims".to_owned(),
             value: claims.get("fingerprint")[0].clone(),
             claims: Some(claims),
+            ..Lookup::default()
         })
     );
     // A configuration that says nothing of the account reads as the same default.
@@ -127,7 +129,8 @@ fn the_default_account_answers_the_claims_and_an_ip_in_a_dns_name_counts() {
         Verdict::Valid(Lookup {
             by: "address".to_owned(),
             value: "10.0.0.9".to_owned(),
-            claims: Some(claims_of(&one.der))
+            claims: Some(claims_of(&one.der)),
+            ..Lookup::default()
         })
     );
 }
@@ -215,6 +218,7 @@ fn a_forwarded_certificate_answers_the_same_claims_the_tls_provider_does() {
         by: "claims".to_owned(),
         value: claims.get("fingerprint")[0].clone(),
         claims: Some(claims),
+        ..Lookup::default()
     });
     for (encoding, value) in [
         (CertificateEncoding::PemUrl, url(&one.pem)),
@@ -247,6 +251,7 @@ fn explicit_picks_still_name_the_account_and_carry_the_claims_too() {
             by: "email".to_owned(),
             value: "one@example.org".to_owned(),
             claims: Some(claims_of(&one.der)),
+            ..Lookup::default()
         })
     );
 }
