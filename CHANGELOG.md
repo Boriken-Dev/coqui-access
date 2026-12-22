@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   appears once and matches the host's own origins and that `Sec-Fetch-Site`, when sent, is `same-origin`.
 - **`Table::of_account` and `Table::remove_account`** (with `MemoryTable` and indexed `DbTable` implementations, including
   unreadable rows on `remove_account`).
+- A `DbTable` refuses a key or an account holding a NUL (`Invalid`), and finds nothing for one, on every database. PostgreSQL
+  answered such a name with `Unavailable`.
 
 - **`coqui_access_ldap::test_support::LdapStandIn`, a directory stand-in for tests, behind the Cargo feature `test-support`.** It listens on
   a loopback port the system picks, speaks no TLS, and answers a simple bind and a search: `with_people` checks a bind against the entry's

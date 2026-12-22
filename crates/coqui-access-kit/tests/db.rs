@@ -496,6 +496,7 @@ struct OldRevision {
 on_both!(
     tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key,
     of_account_and_remove_account_use_account_index_and_handle_unreadable,
+    a_nul_in_a_key_or_an_account_is_refused_and_finds_nothing,
 );
 
 fn tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key(db: &Db) {
@@ -574,8 +575,6 @@ fn of_account_and_remove_account_use_account_index_and_handle_unreadable(db: &Db
     pins.put(pin("p2", "id-ana")).unwrap();
     pins.put(pin("p3", "id-ben")).unwrap();
     pins.put(pin("p4", "id-ana\nline")).unwrap();
-    pins.put(pin("p5", "id-ana\0nul1")).unwrap();
-    pins.put(pin("p6", "id-ana\0nul2")).unwrap();
     other_kind.put(pin("p9", "id-ana")).unwrap();
 
     // An unreadable row owned by id-ana and one owned by id-ben.
@@ -602,14 +601,6 @@ fn of_account_and_remove_account_use_account_index_and_handle_unreadable(db: &Db
         pins.of_account("id-ana\nline").unwrap(),
         [pin("p4", "id-ana\nline")]
     );
-    assert_eq!(
-        pins.of_account("id-ana\0nul1").unwrap(),
-        [pin("p5", "id-ana\0nul1")]
-    );
-    assert_eq!(
-        pins.of_account("id-ana\0nul2").unwrap(),
-        [pin("p6", "id-ana\0nul2")]
-    );
     assert!(pins.of_account("nobody").unwrap().is_empty());
 
     let rev_before = pins.load().unwrap().revision;
@@ -629,4 +620,33 @@ fn of_account_and_remove_account_use_account_index_and_handle_unreadable(db: &Db
         other_kind.of_account("id-ana").unwrap(),
         [pin("p9", "id-ana")]
     );
+}
+
+fn a_nul_in_a_key_or_an_account_is_refused_and_finds_nothing(db: &Db) {
+    let tables = db.open();
+    let pins = tables.table::<Pin>(PINS);
+    let pin = |id: &str, account: &str| Pin {
+        id: id.to_owned(),
+        account: account.to_owned(),
+    };
+    pins.put(pin("p1", "ana")).unwrap();
+    let before = pins.load().unwrap();
+
+    for refused in [pin("p\0", "ana"), pin("p2", "ana\0")] {
+        let invalid = |answer| matches!(answer, Err(SourceError::Invalid(_)));
+        assert!(invalid(pins.put(refused.clone())));
+        assert!(invalid(pins.put_new(refused.clone())));
+        assert!(invalid(pins.replace(refused.clone())));
+        assert!(invalid(pins.update(&mut |_| Ok(Some(refused.clone())))));
+        assert!(invalid(
+            pins.update_one(&refused.id, &mut |_| Ok(Some(refused.clone())))
+        ));
+    }
+    assert_eq!(pins.get("p1\0"), Ok(None));
+    assert_eq!(pins.remove("p1\0"), Ok(false));
+    assert_eq!(pins.of_account("ana\0"), Ok(Vec::new()));
+    assert_eq!(pins.remove_account("ana\0"), Ok(0));
+    assert_eq!(tables.remove_account(&["ana\0"]).unwrap().total(), 0);
+    assert_eq!(pins.load().unwrap(), before);
+    assert_eq!(tables.remove_account(&["ana\0", "ana"]).unwrap().total(), 1);
 }
