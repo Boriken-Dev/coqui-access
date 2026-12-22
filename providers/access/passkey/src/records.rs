@@ -36,11 +36,18 @@ pub struct PasskeyAccount {
     /// Its passkeys.
     #[map(default, skip_serializing_if = Vec::is_empty)]
     pub credentials: Vec<StoredCredential>,
+    /// Who the account belongs to, given by the host (`AccountPut::owner`). `None` for a
+    /// record made before owners existed, or by hand without one.
+    pub owner: Option<String>,
 }
 
 impl Keyed for PasskeyAccount {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.owner.as_deref().unwrap_or(&self.name)))
     }
 }
 
@@ -67,6 +74,7 @@ impl fmt::Debug for PasskeyAccount {
             .debug_struct("PasskeyAccount")
             .field("name", &"[REDACTED]")
             .field("id", &"[REDACTED]")
+            .field("owner", &self.owner.as_ref().map(|_| "[REDACTED]"))
             .field("groups", &self.groups.len())
             .field("disabled", &self.disabled)
             .field("credentials", &self.credentials.len())
@@ -123,11 +131,17 @@ pub struct PendingRegistration {
     pub state: String,
     /// When it began, in seconds since the Unix epoch.
     pub created_unix: i64,
+    /// Who the registration is for (`AccountPut::owner`).
+    pub owner: Option<String>,
 }
 
 impl Keyed for PendingRegistration {
     fn key(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.name)
+    }
+
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.owner.as_deref().unwrap_or(&self.name)))
     }
 }
 
