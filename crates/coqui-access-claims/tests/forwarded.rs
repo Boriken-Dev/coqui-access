@@ -47,6 +47,7 @@ fn trust() -> ProxyTrust {
     trust.trusted = vec![PROXY.to_owned(), NETWORK.to_owned()];
     trust.certificate_header = Some("X-Client-Cert".to_owned());
     trust.subject_header = Some("X-Client-Subject".to_owned());
+    trust.certificate_verified = true;
     trust
 }
 
@@ -990,11 +991,26 @@ fn a_certificate_is_unverified_unless_the_proxy_is_said_to_verify_it() {
     assert!(!ProxyTrust::default().certificate_verified);
     let one = client("One");
     let value = base64(&one);
-    assert!(!leaf_of(certificate(&proxies(), value.as_bytes())).verified);
     let mut settings = trust();
-    settings.certificate_verified = true;
-    let verifying = Proxies::new(&settings, &[]).unwrap();
-    let found = leaf_of(certificate(&verifying, value.as_bytes()));
+    settings.subject_header = None;
+    settings.certificate_verified = false;
+    let passing = Proxies::new(&settings, &[]).unwrap();
+    assert!(!leaf_of(certificate(&passing, value.as_bytes())).verified);
+    let found = leaf_of(certificate(&proxies(), value.as_bytes()));
     assert!(found.verified);
     assert_eq!(found.chain, [one.der]);
+}
+
+#[test]
+fn a_subject_no_proxy_verified_is_refused() {
+    // The subject comes with no fingerprint to pin: unverified, it is a name anybody can choose.
+    let error = refusal(
+        |s| s.subject_header = Some("X-Client-Subject".to_owned()),
+        &[],
+    );
+    assert_eq!(
+        (error.key(), error.entry()),
+        ("subject_header", Some("X-Client-Subject"))
+    );
+    assert!(error.reason().contains("certificate_verified"), "{error}");
 }

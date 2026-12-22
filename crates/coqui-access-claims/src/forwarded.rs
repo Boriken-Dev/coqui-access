@@ -60,6 +60,7 @@ pub struct ProxyTrust {
     #[map(default)]
     pub certificate_verified: bool,
     /// The header holding a client certificate's subject, for a proxy that forwards only that.
+    /// Refused without `certificate_verified`: a subject comes with no fingerprint to pin.
     pub subject_header: Option<String>,
     /// A header the proxy must also send, holding one of the secrets given to
     /// [`Proxies::new`]: for a socket that more than the proxy can reach.
@@ -268,7 +269,8 @@ impl Proxies {
     /// A [`TrustError`] naming the key and the entry: a `trusted` entry that is no address or network, is
     /// `any` or a network of prefix 0, or is an IPv4-mapped network whose prefix is under 96; an
     /// `address_header` of `forwarded`; a header name no header has; `secret_header` with no
-    /// secret, a secret with no `secret_header`, or an empty secret. A secret is never quoted.
+    /// secret, a secret with no `secret_header`, or an empty secret; a `subject_header` without
+    /// `certificate_verified`. A secret is never quoted.
     pub fn new(trust: &ProxyTrust, secrets: &[&[u8]]) -> Result<Proxies, TrustError> {
         let trusted = trust
             .trusted
@@ -288,6 +290,15 @@ impl Proxies {
                 .map(|name| header_name(key, name))
                 .transpose()
         };
+        let subject_header = optional("subject_header", &trust.subject_header)?;
+        if let (Some(name), false) = (&trust.subject_header, trust.certificate_verified) {
+            return Err(TrustError::at(
+                "subject_header",
+                name,
+                "a subject is only a name, which anybody can put in a certificate: it needs a proxy \
+                 that verifies certificates, and `certificate_verified` to say so",
+            ));
+        }
         let secret_header = optional("secret_header", &trust.secret_header)?;
         match (&secret_header, secrets.is_empty()) {
             (Some(_), true) => {
@@ -313,7 +324,7 @@ impl Proxies {
             certificate_header: optional("certificate_header", &trust.certificate_header)?,
             certificate_encoding: trust.certificate_encoding,
             certificate_verified: trust.certificate_verified,
-            subject_header: optional("subject_header", &trust.subject_header)?,
+            subject_header,
             secret_header,
             secrets: secrets
                 .iter()
@@ -324,8 +335,9 @@ impl Proxies {
         })
     }
 
-    /// Whether a certificate header is set and some peer can be trusted: whether
-    /// [`read`](Self::read) can ever answer with a certificate.
+    /// Whether a certificate header is set and `trusted` names somebody: whether
+    /// [`read`](Self::read) can answer with a certificate for a peer known by its address. A host
+    /// that passes [`PeerTrust::Trusted`] knows that one itself: it needs only the header.
     pub fn forwards_certificates(&self) -> bool {
         self.certificate_header.is_some() && !self.trusted.is_empty()
     }

@@ -44,7 +44,7 @@ pub struct ProxyTrust {                    // coqui_builder::Describe, non_exhau
     pub certificate_header: Option<String>,
     pub certificate_encoding: CertificateEncoding,
     pub certificate_verified: bool,        // default false: whether the proxy checks the certificate against an authority
-    pub subject_header: Option<String>,    // for a proxy that forwards only the subject
+    pub subject_header: Option<String>,    // for a proxy that forwards only the subject; needs certificate_verified
     pub secret_header: Option<String>,     // the proxy must also send one of the secrets given to `new`
     pub max_certificates: Limit,           // default 8; a count or `none`
     pub max_certificate_bytes: Limit,      // default 16 384; a count or `none`
@@ -105,7 +105,10 @@ impl Presented { pub fn fingerprint(&self) -> String; pub fn expired(&self, now:
   unverified certificate is good for a pinned fingerprint only; a match by name refuses it. `coqui-access-proxy`
   answers by claims and requires a verifying proxy, so it sets it.
 - `forwards_certificates()` is true when a certificate header is set and `trusted` is not empty: whether `read`
-  can ever answer with a certificate.
+  can answer with a certificate for a peer known by its address. A host that passes `PeerTrust::Trusted` needs only
+  the header.
+- `subject_header` is refused without `certificate_verified`: a subject comes with no fingerprint to pin, and unverified it is
+  a name anybody can choose.
 - `Presented::fingerprint()` is the text `of_certificate`'s claims hold under `fingerprint`.
 - When `address` is `None`, count failed tries against the connection's own address, or one shared
   bucket when it has none; a rule on networks never matches `None`.
