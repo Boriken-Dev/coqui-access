@@ -5,7 +5,7 @@
 mod support;
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 
 use coqui_access::guatiao::Value;
 use coqui_access::guatiao::library::ProviderError;
@@ -16,7 +16,9 @@ use coqui_access_kit::flow::{
     Flow, FlowError, FlowLimits, Found, Marks, Next, OtherPerson, SignedIn, Tried, WaitingRecord,
 };
 use coqui_access_kit::session::{Checked, SessionLimits, SessionRecord, Sessions};
-use coqui_access_kit::{MemoryTable, Table, Throttle, ThrottleLimits, secret};
+use coqui_access_kit::{
+    MemoryTable, Snapshot, SourceError, Table, Throttle, ThrottleLimits, UpdateOne, secret,
+};
 use support::{CountingTable, MemoryFactory, StoreFactory};
 
 const START: i64 = 1_700_000_000;
@@ -1152,6 +1154,118 @@ fn hundred_threads_compete_for_complete_hand_over_and_end(
     ));
 }
 
+/// A table where `between` runs just before each removal: what another thread may do between the
+/// moment a sign-in is won and the moment its record goes.
+struct Between {
+    inner: Arc<dyn Table<WaitingRecord>>,
+    between: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+impl Table<WaitingRecord> for Between {
+    fn load(&self) -> Result<Snapshot<WaitingRecord>, SourceError> {
+        self.inner.load()
+    }
+
+    fn put(&self, record: WaitingRecord) -> Result<(), SourceError> {
+        self.inner.put(record)
+    }
+
+    fn put_new(&self, record: WaitingRecord) -> Result<(), SourceError> {
+        self.inner.put_new(record)
+    }
+
+    fn remove(&self, key: &str) -> Result<bool, SourceError> {
+        let between = self.between.lock().unwrap().take();
+        if let Some(between) = between {
+            between();
+        }
+        self.inner.remove(key)
+    }
+
+    fn update_one(
+        &self,
+        key: &str,
+        make: &mut UpdateOne<'_, WaitingRecord>,
+    ) -> Result<(), SourceError> {
+        self.inner.update_one(key, make)
+    }
+}
+
+fn a_sign_in_won_is_not_swept_or_trimmed_from_under_its_winner(
+    factory: &dyn StoreFactory<WaitingRecord>,
+) {
+    let now = Arc::new(AtomicI64::new(START));
+    let inner = factory.fresh();
+    let table = Arc::new(Between {
+        inner: inner.clone(),
+        between: Mutex::new(None),
+    });
+    let flow = with_clock(table.clone(), FlowLimits::default(), &now);
+    let begin = |flow: &Flow| {
+        let step = flow
+            .first(
+                "sign_in",
+                SignedIn::new(
+                    "id-ana",
+                    vec![factor(methods::PASSWORD, Some("local"), Some("id-ana"))],
+                ),
+            )
+            .unwrap();
+        match flow
+            .settle(step, &more_decision(vec![offer(methods::TOTP, &[])]))
+            .unwrap()
+        {
+            Next::More { token, .. } => token,
+            other => panic!("{other:?}"),
+        }
+    };
+    let found = |token: &str| match flow.find("sign_in", token).unwrap() {
+        Found::Waits(waiting) => waiting,
+        Found::Gone => panic!("gone"),
+    };
+    // Another process on the table sweeps, and the same person begins to sign in elsewhere.
+    let meanwhile = || {
+        let other = with_clock(inner.clone(), FlowLimits::default(), &now);
+        Box::new(move || {
+            other.sweep().unwrap();
+            begin(&other);
+        }) as Box<dyn Fn() + Send>
+    };
+
+    let token = begin(&flow);
+    let Tried::Held(trying) = flow.begin_try(found(&token)).unwrap() else {
+        panic!();
+    };
+    let step = trying
+        .pass(
+            factor(methods::TOTP, Some("local"), Some("id-ana")),
+            Marks::default(),
+        )
+        .unwrap();
+    *table.between.lock().unwrap() = Some(meanwhile());
+    let next = flow.settle(step, &complete_decision()).unwrap();
+    assert!(matches!(next, Next::Complete { .. }), "{next:?}");
+
+    let token = begin(&flow);
+    let waiting = found(&token);
+    *table.between.lock().unwrap() = Some(meanwhile());
+    assert!(flow.hand_over(waiting, "handoff", None).unwrap().is_some());
+
+    // One a host ends in that moment (a new password, say) is not completed.
+    let token = begin(&flow);
+    let waiting = found(&token);
+    let ending = with_clock(inner.clone(), FlowLimits::default(), &now);
+    *table.between.lock().unwrap() = Some(Box::new(move || {
+        ending.end_all("id-ana").unwrap();
+    }));
+    assert!(flow.hand_over(waiting, "handoff", None).unwrap().is_none());
+
+    // What was closed and left behind goes when its time is up.
+    now.fetch_add(100_000, Ordering::SeqCst);
+    flow.sweep().unwrap();
+    assert!(inner.load().unwrap().records.is_empty());
+}
+
 fn copy_and_hand_over_rules(factory: &dyn StoreFactory<WaitingRecord>) {
     let table = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
@@ -1857,6 +1971,7 @@ macro_rules! flow_tests {
             concurrent_right_steps_produce_again_and_refusal_produces_again,
             two_flows_concurrent_again_loop_many_rounds,
             hundred_threads_compete_for_complete_hand_over_and_end,
+            a_sign_in_won_is_not_swept_or_trimmed_from_under_its_winner,
             copy_and_hand_over_rules,
             marks_merge_and_certificate_mark_rule,
             note_kept_and_returned_on_complete,

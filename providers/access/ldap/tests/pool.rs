@@ -29,12 +29,13 @@ fn directory() -> LdapStandIn {
         Entry {
             dn: SEARCH_ACCOUNT.to_owned(),
             password: "search-secret".to_owned(),
-            attributes: Vec::new(),
+            ..Entry::default()
         },
         Entry {
             dn: PERSON.to_owned(),
             password: "right".to_owned(),
             attributes: vec![("sAMAccountName".to_owned(), vec!["ana".to_owned()])],
+            ..Entry::default()
         },
     ])
 }

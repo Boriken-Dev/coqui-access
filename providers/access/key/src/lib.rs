@@ -22,7 +22,7 @@ use coqui_access::{
 use coqui_access_kit::table::check_intent;
 use coqui_access_kit::{
     KeyHash, Keyed, MemoryTable, RecordLimits, Reloading, SourceError, Table, check_keys,
-    generate_key, is_key_hash, secret, unix_now, verify_key,
+    generate_key, is_key_hash, refuse_owner, secret, unix_now, verify_key,
 };
 
 /// The most keys a table may hold unless the builder says otherwise.
@@ -317,7 +317,7 @@ impl Directory for Keys {
                     display_name: None,
                     email: record.email.clone(),
                     groups: record.groups.clone(),
-                    attributes: Default::default(),
+                    ..Person::default()
                 }))
             })
             .map_err(|reason| reason.reading("key table"))
@@ -354,6 +354,7 @@ impl Accounts for Keys {
         if !self.limits.allows_field(&account.name) {
             return Err(ProviderError::bad_value("an account has a name"));
         }
+        refuse_owner(&account)?;
         if account.reset || account.unlock {
             return Err(ProviderError::unsupported(
                 "this provider keeps no reset mark or failure count",
@@ -715,5 +716,36 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn owner_only_and_claim_are_refused_as_unsupported() {
+        let keys = keys_over(Arc::new(MemoryTable::new()));
+        for rejected in [
+            AccountPut {
+                name: "relay".to_owned(),
+                owner: Some("owner-1".to_owned()),
+                ..AccountPut::default()
+            },
+            AccountPut {
+                name: "relay".to_owned(),
+                only: true,
+                ..AccountPut::default()
+            },
+            AccountPut {
+                name: "relay".to_owned(),
+                owner: Some("owner-1".to_owned()),
+                claim: true,
+                ..AccountPut::default()
+            },
+        ] {
+            let err = keys.put(rejected).unwrap_err();
+            assert_eq!(
+                err.status,
+                coqui_access::guatiao::Status::GUATIAO_ERR_UNSUPPORTED,
+                "{err:?}"
+            );
+        }
+        assert!(keys.accounts().unwrap().is_empty());
     }
 }

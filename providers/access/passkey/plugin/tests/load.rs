@@ -136,7 +136,7 @@ async fn a_registration_and_a_sign_in_cross_the_instances_through_the_files() {
         .lookup(Lookup {
             by: lookup.by,
             value: lookup.value,
-            claims: None,
+            ..Lookup::default()
         })
         .unwrap()
         .unwrap();

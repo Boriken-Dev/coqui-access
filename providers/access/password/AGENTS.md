@@ -51,9 +51,9 @@ with `PasswordHasher::hash`.
   `Lookup { by: "id", value: id }`. An unknown name is verified against a dummy hash made with
   the same costs, so timing does not tell the cases apart.
 - `lookup` finds enabled accounts only.
-- `put`: `name` required; `secret` is a password of 1 to 4096 bytes; a new account needs a
-  password, an existing one keeps its hash unless a password is given; `groups` and
-  `disabled` change those fields; `expires_unix` is refused. A new account gets a random id.
+- `put`: `name` required; `owner`, `only` and `claim` are refused (`GUATIAO_ERR_UNSUPPORTED`);
+  `secret` is a password of 1 to 4096 bytes; a new account needs a password, an existing one keeps its
+  hash unless a password is given; `groups` and `disabled` change those fields; `expires_unix` is refused. A new account gets a random id.
   Writing needs a writable table; a read-only one answers `GUATIAO_ERR_UNSUPPORTED`.
 - `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
   it does not hold is `GUATIAO_ERR_NOT_FOUND` and makes nothing. Checked where the record is read under the table's

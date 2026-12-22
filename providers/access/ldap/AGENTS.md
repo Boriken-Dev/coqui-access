@@ -36,6 +36,7 @@ pub struct LdapAccountsConfig {            // coqui_builder::Describe; the provi
     pub group_filter: Option<String>,     // template with {dn}
     pub group_base: Option<String>,       // default base
     pub nested_groups: bool,              // default false; AD matching rule
+    pub owner_attributes: Vec<String>,    // default ["objectGUID", "entryUUID"]; first present fills Person::owner as `uuid:<lower>`
     pub timeout_seconds: u32,             // default 10; the limit of every step below unless it has its own; at least 1 is used
     pub connect_timeout_seconds: Option<u32>,  // resolving the host and the TCP connection; default timeout_seconds
     pub tls_timeout_seconds: Option<u32>,      // the TLS handshake, and the StartTLS exchange before it; default timeout_seconds
@@ -92,8 +93,12 @@ impl Directory for LdapAccounts { /* by "name", "id" and (when allowed) "filter"
   answers a plain simple bind with `confidentiality required` (13); `gssapi` is what passes.
 - `authenticate`: unknown account `Unknown`; disabled account (AD `userAccountControl` bit 2),
   empty password or rejected credentials `Invalid`; success is `Lookup { by: "name", value:
-  canonical name }`. Other directory failures are errors.
-- `lookup` returns `Person { id: DN, name, display_name, email, groups }`; disabled accounts are `None`. `by: "name"` uses
+  canonical name, owner }`. Other directory failures are errors.
+- `lookup` returns `Person { id: DN, name, display_name, email, groups, owner }`; disabled accounts are `None`. `by: "name"` uses
+  `user_filter`.
+  `owner` comes from the first attribute present in `owner_attributes` (`["objectGUID", "entryUUID"]`),
+  formatted lowercase as `uuid:<text>` (`objectGUID` 16 bytes mixed-endian GUID, `entryUUID` asked by name as
+  an operational attribute); `None` when none is present (the host then has only the DN).
   `user_filter`. `by: "id"` takes the DN a lookup returned and reads that one entry (base scope) under
   `object_filter`; a DN not strictly below `base`, a missing one or a disabled one is `None`, and nothing
   outside `base` is read. `display_name` is `displayName` when set, else `givenName`, `initials` and `sn`
@@ -149,7 +154,8 @@ without regard to case. Every connection is served on its own thread; a request 
 connection and nothing panics a thread; other operations are ignored.
 
 ```rust
-pub struct Entry { pub dn: String, pub password: String, pub attributes: Vec<(String, Vec<String>)> }  // Debug hides the password
+pub struct Entry { pub dn: String, pub password: String, pub attributes: Vec<(String, Vec<String>)>,
+    pub binary: Vec<(String, Vec<Vec<u8>>)>, pub operational: Vec<String> }   // Default; Debug hides the password
 pub enum Behaviour { Answers { delay: Duration }, Silent, BindThenSilent }   // #[non_exhaustive]
 pub struct LdapStandIn;                    // Debug; dropped: closes every connection, stops listening, joins its threads
 impl LdapStandIn {

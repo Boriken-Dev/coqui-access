@@ -311,13 +311,15 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String>;
 ## Tables (`coqui_access_kit::table`)
 
 ```rust
-pub enum SourceError { ReadOnly, Invalid(String), Unavailable(String), Taken, Missing, Unreadable }   // non_exhaustive, Error
+pub enum SourceError { ReadOnly, Invalid(String), Unavailable(String), Taken, Others, Full, Disabled, Unowned, Missing, Unreadable }   // non_exhaustive, Error
 impl SourceError {
     pub fn invalid(reason: impl Into<String>) -> Self; pub fn unavailable(reason: impl Into<String>) -> Self;
-    pub fn reading(&self, table: &str) -> ProviderError;   // always GUATIAO_ERR_INTERNAL, "<table>: <reason>"
-    pub fn writing(&self, table: &str) -> ProviderError;   // ReadOnly UNSUPPORTED, Invalid BAD_VALUE, Taken error::taken(),
-                                                           // Missing NOT_FOUND, else (Unreadable too) INTERNAL
+    pub fn reading(&self, table: &str) -> ProviderError;   // always GUATIAO_ERR_INTERNAL; Unreadable maps to error::unreadable(), else "<table>: <reason>"
+    pub fn writing(&self, table: &str) -> ProviderError;   // ReadOnly UNSUPPORTED, Invalid BAD_VALUE, Taken/Others/Full/Disabled/Unowned/Unreadable map to coqui_access::error::*,
+                                                           // Missing NOT_FOUND, Unavailable INTERNAL
 }
+pub struct TableChange<T> { pub remove: Vec<String>, pub put: Vec<T> }   // none(), is_empty(), remove_one(), put_one(), replace_with()
+pub type Mutate<'a, T> = dyn FnMut(&[T]) -> Result<TableChange<T>, SourceError> + 'a;
 pub struct Revision;                    // Copy, Eq, Ord, Default; Revision::new(u64), .get()
 pub trait Keyed { fn key(&self) -> Cow<'_, str>;    // borrowed when held as text, owned when written from a value
                  fn account(&self) -> Option<Cow<'_, str>>; }   // whose it is; default Some(key), None for nobody's
@@ -337,6 +339,7 @@ pub trait Table<T>: Send + Sync {
     fn put_new(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // Taken when the key is held; default: update_one
     fn remove(&self, key: &str) -> Result<bool, SourceError>;   // default Err(ReadOnly); true when it was there
     fn update(&self, make: &mut Update<'_, T>) -> Result<(), SourceError>;   // default: load, make, put
+    fn mutate(&self, make: &mut Mutate<'_, T>) -> Result<(), SourceError>;   // default: load, make, remove each, put each; atomic in MemoryTable, FileTable and DbTable
     fn get(&self, key: &str) -> Result<Option<T>, SourceError> where T: Keyed;   // default: load, find; override to read one record
     fn update_one(&self, key: &str, make: &mut UpdateOne<'_, T>) -> Result<(), SourceError> where T: Keyed;   // default: update, find
     fn replace(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // over an unreadable record too; default: remove, then put; DbTable in one write
@@ -355,6 +358,8 @@ impl<T: Keyed + Clone> Reloading<T> {
     pub fn put_with<R>(&self, make: impl FnOnce(Records<'_, T>) -> Result<(T, R), SourceError>) -> Result<R, SourceError>;
         // `make` runs against the records the table read for this update (through `Table::update`),
         // with the keys the snapshot, refreshed first, could not read
+    pub fn change_with<R>(&self, make: impl FnOnce(Records<'_, T>) -> Result<(TableChange<T>, R), SourceError>) -> Result<R, SourceError>;
+        // multi-record `remove` and `put` in one write via `Table::mutate`, validated before committing
     pub fn get(&self, key: &str) -> Result<Option<T>, SourceError>;
         // straight from the table, only that record validated: a bad record is an error for its key alone; Unreadable, never None, for one held unread
     pub fn update_one<R>(&self, key: &str, make: impl FnOnce(Option<&T>) -> Result<(Option<T>, R), SourceError>) -> Result<R, SourceError>;
@@ -362,8 +367,15 @@ impl<T: Keyed + Clone> Reloading<T> {
     pub fn replace(&self, record: T) -> Result<(), SourceError>;   // Table::replace, validated
     pub fn remove(&self, key: &str) -> Result<bool, SourceError>;
 }
+pub enum PutKind { Enrol, Change, Claim }
+pub enum EnrolTarget<'a, T> { Fresh, Existing { record: &'a T, remove: Vec<String> } }
 pub fn check_keys<T: Keyed>(records: &[T], max: usize) -> Result<(), SourceError>;
 pub fn check_intent(intent: Option<PutIntent>, held: bool) -> Result<(), SourceError>;   // Create+held Taken, Change+none Missing
+pub fn refuse_owner(account: &AccountPut) -> Result<(), ProviderError>;                 // for providers without owners: owner/only/claim -> UNSUPPORTED
+pub fn check_put(account: &AccountPut, kind: PutKind, max_field_bytes: usize) -> Result<(), ProviderError>;
+pub fn claim_record<T: Keyed + Clone>(records: Records<'_, T>, account: &AccountPut, owner_of: impl Fn(&T) -> Option<&str>, set_owner: impl FnOnce(&mut T, String)) -> Result<TableChange<T>, SourceError>;
+pub fn change_record<'a, T: Keyed>(records: Records<'a, T>, account: &AccountPut, owner_of: impl Fn(&T) -> Option<&str>) -> Result<&'a T, SourceError>;
+pub fn plan_enrol<'a, T: Keyed>(records: Records<'a, T>, account: &AccountPut, owner_of: impl Fn(&T) -> Option<&str>, is_disabled: impl Fn(&T) -> bool) -> Result<EnrolTarget<'a, T>, SourceError>;
 pub fn check_field(value: &str, max_bytes: usize) -> bool;   // non-empty, <= max_bytes, no control characters
 pub fn unix_now() -> i64;                                    // whole seconds since the epoch; 0 before 1970
 ```
@@ -396,6 +408,7 @@ pub fn unix_now() -> i64;                                    // whole seconds si
   find out", never `Unknown`, which passes a sign-in on. The snapshot keeps the list for as long as it is current.
 - `check_intent` is what the providers' `put` calls under the table's lock for `AccountPut::intent`: `Taken` maps
   through `writing` to `coqui_access::error::taken()` and `Missing` to `GUATIAO_ERR_NOT_FOUND`.
+- `TableChange`, `Mutate` and `Reloading::change_with` (through `Table::mutate`) remove and put multiple records in one atomic write (`MemoryTable`, `<path>.lock` in `FileTable`, one write transaction in `DbTable`). `put` rule helpers (`check_put`, `plan_enrol`, `change_record`, `claim_record`, `refuse_owner`) share the ownership, `only`, `claim`, `disabled`, `unowned`, and intent checks across providers.
 - A provider maps a table error with `reading` where it only reads (a table it cannot read
   means "could not find out", never "no") and with `writing` where it puts, removes or opens
   a table from configuration.
@@ -440,7 +453,7 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
   `update`, `update_one`), so one name is one account across keys and passwords.
 - `sealed(sealer)`: each secret `Sealable` names is sealed for `kind`, the key and its part before it is written and
   opened as it is read. A sealer with no key makes every read and write `Unavailable`; a secret is never kept in the clear.
-- `remove_account(known_as)`: every row of every kind whose `account` is one of `known_as` (pass the account's name and its
+- `remove_account(known_as)`: every row of every kind whose `account` is one of `known_as` (pass the account's owner, its name and its
   id), and every row with no `account` whose key is (a row written before the column, where the key stood for it), in one
   write transaction; answers the rows taken by kind and moves each such kind's revision. The host lists no kinds.
 - Errors: a database failure is `Unavailable("the database: <coqui-db's message>")`, which never quotes a value.

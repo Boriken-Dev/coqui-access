@@ -128,7 +128,7 @@ async fn a_registration_is_begun_confirmed_listed_and_found_by_the_directory() {
         .lookup(Lookup {
             by: "id".to_owned(),
             value: alice.id.clone(),
-            claims: None,
+            ..Lookup::default()
         })
         .unwrap()
         .unwrap();
@@ -139,7 +139,7 @@ async fn a_registration_is_begun_confirmed_listed_and_found_by_the_directory() {
         .lookup(Lookup {
             by: "name".to_owned(),
             value: "alice".to_owned(),
-            claims: None,
+            ..Lookup::default()
         })
         .unwrap();
     assert_eq!(by_name.unwrap().id, alice.id);
@@ -358,7 +358,7 @@ async fn a_passkey_is_removed_and_labelled_by_id_and_an_account_is_changed_and_r
     let lookup = Lookup {
         by: "name".to_owned(),
         value: "alice".to_owned(),
-        claims: None,
+        ..Lookup::default()
     };
     assert!(fixture.passkeys.lookup(lookup).unwrap().is_none());
     // Changing a name that is not there is not a registration.
@@ -387,6 +387,16 @@ async fn a_passkey_is_removed_and_labelled_by_id_and_an_account_is_changed_and_r
         })
         .unwrap();
     assert!(fixture.passkeys.waiting().unwrap().is_empty());
+
+    // A disabled account refuses enrolment; enable before beginning for the reset check.
+    fixture
+        .passkeys
+        .put(AccountPut {
+            name: "alice".to_owned(),
+            disabled: Some(false),
+            ..AccountPut::default()
+        })
+        .unwrap();
 
     // A reset takes the passkeys and the registration waiting, and keeps the account.
     fixture.begin("alice");

@@ -557,6 +557,43 @@ an authenticator app, which works in a browser, a desktop app and a command line
   `<path>.lock` around every read-modify-write, so processes sharing the file do not lose each
   other's updates.
 
+## Account ownership (`owner`)
+
+A credential enrolled for an account that is deleted later must not open another account later made
+under the same name. `AccountPut::owner`, `AccountInfo::owner`, `Lookup::owner`, and `Person::owner`
+carry the host's own stable identifier for whose account it is (what it gives `Sessions` and `Flow`;
+never reused, no NUL — a host whose OS ids can be reused includes both uid and name):
+
+- **Directories.** `coqui_access_ldap` fills `Person::owner` with the first attribute in
+  `owner_attributes` (default `objectGUID` for AD mixed-endian 16-byte GUIDs, then `entryUUID` asked
+  for by name), formatted lowercase as `uuid:<text>`, or `None` when neither exists (leaving the host
+  with the DN). `coqui_access_system` fills `Person::owner` with the SID on Windows and `<uid>:<name>`
+  on Unix; directories with their own random ids leave it `None`.
+- **Comparing on sign-in.** When `Verdict::Valid(lookup)` carries `lookup.owner`, the host compares
+  it to the account it is signing in and refuses a mismatch. Turn on `owned_only` once existing
+  unowned records have been claimed (`AccountPut::claim = true` with `owner` and nothing else) so
+  records without an owner cannot open any account.
+- **Asking who has a factor.** Pass `coqui_access_signin::enrolment` a `theirs` that compares the owner:
+  `|held| held.owner.as_deref().is_none_or(|owner| owner == theirs)`. A record that names nobody counts as
+  theirs until it is claimed: taking it for nobody's would let a password alone sign in.
+- **Removing an account.** `AccessTables::remove_account` goes by the owner where a record names one, so give
+  it the owner beside the name and the id.
+- **Enrolling, changing, and replacing.** In `coqui_access_mtls`, `coqui_access_passkey`, and
+  `coqui_access_totp`, enrolling with `owner` creates a new record, atomically moves an owner's
+  existing record when renamed, or replaces a gone owner's record whole (only at confirmation for
+  codes and passkeys), while returning `error::unowned()` over an unowned record and refusing
+  `error::disabled()` without lifting an admin disable. `AccountPut::only` replaces every credential
+  held by that owner in one atomic write. Changes (`remove:`, `label:`, `disabled`, `groups`,
+  `reset`, `unlock`) with an `owner` answer `GUATIAO_ERR_NOT_FOUND` unless the record at `name`
+  belongs to that owner. Providers without owners (`coqui_access_password`, `coqui_access_key`)
+  refuse `owner`, `only`, and `claim` as `GUATIAO_ERR_UNSUPPORTED`.
+- **Client certificates (`coqui_access_mtls`).** Enrols with `max_pins(0)` disabled, configures
+  optional waiting-list retention via `waits`, customizes `PinSource::check` identity via `owner_of`,
+  removes the last pin with an enabled record (or leaves a disabled record pinless), and rejects a
+  certificate whose fingerprint matches one owner while its key pin matches another. Because a
+  fingerprint and a `key:` pin are separate texts, a single host should avoid splitting them between
+  different owners. After a removal, end open sessions with `Sessions::end_all`.
+
 ## Passkeys
 
 `coqui_access_passkey` (the crate `coqui-access-passkey`) is a sign-in with a passkey (WebAuthn): the

@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Account ownership (`owner`, `only`, `claim`, `owned_only`) across kinds, kit, and providers.**
+  `coqui_access` adds `owner` (`Option<String>`) to `Lookup`, `Person`, `AccountInfo`, and
+  `AccountPut`, plus `only` and `claim` flags on `AccountPut`, and distinguishable refusals
+  (`others`, `full`, `disabled`, `unowned`, `unreadable` with `is_*` predicates) in `error`.
+  - `coqui_access_kit` adds `SourceError::{Others, Full, Disabled, Unowned}`, `TableChange`,
+    `Mutate`, `Table::mutate` (`MemoryTable`, `<path>.lock` in `FileTable`, single-transaction in
+    `DbTable`), `Reloading::change_with`, and shared ownership helpers (`PutKind`, `EnrolTarget`,
+    `refuse_owner`, `check_put`, `claim_record`, `change_record`, `plan_enrol`).
+  - `coqui_access_mtls`, `coqui_access_passkey`, and `coqui_access_totp` (plus their plugins)
+    persist `owner` (used by `Keyed::account`), enforce ownership/rename/`only`/`claim`/`owned_only`
+    rules atomically, check duplicate credentials across accounts under table locks (`others`), and
+    carry `owner` through 2-step pending enrolments and `Lookup` verdicts. `coqui_access_mtls` also
+    adds `waits`, `owner_of`, `max_pins(0)`, last-pin removal semantics, and dual-pin conflict
+    detection; `coqui_access_password` and `coqui_access_key` refuse `owner`, `only`, and `claim` as
+    unsupported.
+  - `coqui_access_ldap` adds `owner_attributes` (default `["objectGUID", "entryUUID"]`),
+    formatting `Person::owner` and `Lookup::owner` in lowercase as `uuid:<text>` (`objectGUID`
+    mixed-endian 16-byte GUID, `entryUUID` requested as an operational attribute), and extends
+    `test_support::LdapStandIn` `Entry` with `binary` and `operational`. `coqui_access_system`
+    fills `Person::owner` and `Lookup::owner` with the SID on Windows and `<uid>:<name>` on Unix.
+
 - **`coqui_access_kit::flow`: waiting sign-ins between their steps.** `Flow` keeps a sign-in between steps by token digest
   (domain `"flow"`) in a `Table<WaitingRecord>`, enforces `FlowLimits` (`lasts_s` 300 s, `tries` 5, `per_person` 8), reads without
   writing (`find`), counts tries atomically before checking a provider (`begin_try`, with `not_judged` giving a try back),

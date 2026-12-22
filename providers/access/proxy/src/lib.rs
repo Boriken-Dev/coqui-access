@@ -186,6 +186,7 @@ impl Authenticator for ProxyWord {
                         by: "claims".to_owned(),
                         value: presented.fingerprint(),
                         claims: Some(claims),
+                        ..Lookup::default()
                     }));
                 }
                 if let Some(verdict) = self.picked(&presented.leaf.to_map(), Some(claims)) {
@@ -222,7 +223,12 @@ impl ProxyWord {
             &self.account
         };
         match pick(fields, picks) {
-            Picked::Found { by, value } => Some(Verdict::Valid(Lookup { by, value, claims })),
+            Picked::Found { by, value } => Some(Verdict::Valid(Lookup {
+                by,
+                value,
+                claims,
+                ..Lookup::default()
+            })),
             Picked::Ambiguous => Some(Verdict::Invalid),
             _ => None,
         }

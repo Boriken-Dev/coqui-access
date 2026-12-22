@@ -255,9 +255,17 @@ impl os::Account {
                     .any(|group| config.groups.iter().any(|allowed| allowed == group)))
     }
 
+    fn owner(&self) -> Option<String> {
+        match self.uid {
+            Some(uid) => Some(format!("{uid}:{}", self.name)),
+            None => (!self.id.is_empty()).then(|| self.id.clone()),
+        }
+    }
+
     /// The person, with `uid` and `home` as attributes where the OS has them: what a
     /// per-user pin file is found and trusted by.
     fn person(self) -> Person {
+        let owner = self.owner();
         let mut attributes = Person::default().attributes;
         if let Some(uid) = self.uid
             && let Ok(value) = uid.to_string().to_value()
@@ -275,6 +283,7 @@ impl os::Account {
             display_name: self.display_name,
             email: None,
             groups: self.groups,
+            owner,
             attributes,
         }
     }
@@ -301,9 +310,11 @@ impl Authenticator for SystemAccounts {
         }
         Ok(
             if os::check_password(&account.name, &password, &self.config)? {
+                let owner = account.owner();
                 Verdict::Valid(Lookup {
                     by: "id".to_owned(),
                     value: account.id,
+                    owner,
                     ..Lookup::default()
                 })
             } else {

@@ -84,6 +84,9 @@ pub struct TotpConfig {
     /// The longest delay, in seconds.
     #[map(default = Lockout::DEFAULT.longest_seconds)]
     pub lockout_longest_seconds: u32,
+    /// Refuses codes for records without an owner.
+    #[map(default)]
+    pub owned_only: bool,
     /// How large a record's fields may be: `groups`, `field_bytes`, `email_bytes`,
     /// `display_name_bytes`, each a number or `none` for no bound.
     #[map(default)]
@@ -201,6 +204,7 @@ impl TryFrom<TotpConfig> for TotpProvider {
                 config.lockout_seconds,
                 config.lockout_longest_seconds,
             ))
+            .owned_only(config.owned_only)
             .record_limits(config.record_limits);
         if let Some(issuer) = config.issuer {
             builder = builder.issuer(issuer);
@@ -519,5 +523,14 @@ codes = [{digests}]
         };
         let provider = TotpProvider::try_from(sixty_four).unwrap();
         assert_eq!(provider.accounts().unwrap().len(), 300);
+    }
+
+    #[test]
+    fn owned_only_reads_from_configuration() {
+        let mut partial = Partial::new();
+        partial.put("owned_only", true).unwrap();
+        let config: TotpConfig = partial.build().unwrap();
+        assert!(config.owned_only);
+        assert!(TotpProvider::try_from(config).is_ok());
     }
 }

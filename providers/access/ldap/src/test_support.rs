@@ -44,7 +44,7 @@ const DEEPEST_FILTER: usize = 256;
 const POLL: Duration = Duration::from_millis(25);
 
 /// A person in the directory.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     /// The entry's distinguished name; a bind names it, and a search's base and scope are
     /// matched against it.
@@ -53,6 +53,19 @@ pub struct Entry {
     pub password: String,
     /// The attributes a search can match and return, each with its values.
     pub attributes: Vec<(String, Vec<String>)>,
+    /// Binary attributes a search can return (for example AD's `objectGUID`).
+    pub binary: Vec<(String, Vec<Vec<u8>>)>,
+    /// Attributes (from `attributes` or `binary`) that are operational (for example
+    /// `entryUUID`), returned only when named explicitly in a search's attribute list.
+    pub operational: Vec<String>,
+}
+
+impl Entry {
+    fn is_operational(&self, name: &str) -> bool {
+        self.operational
+            .iter()
+            .any(|operational| operational.eq_ignore_ascii_case(name))
+    }
 }
 
 impl fmt::Debug for Entry {
@@ -62,6 +75,8 @@ impl fmt::Debug for Entry {
             .field("dn", &self.dn)
             .field("password", &"***")
             .field("attributes", &self.attributes)
+            .field("binary", &self.binary.len())
+            .field("operational", &self.operational)
             .finish()
     }
 }
@@ -671,8 +686,15 @@ impl Search {
         })
     }
 
-    /// Whether the attribute `name` is to be returned.
-    fn wants(&self, name: &str) -> bool {
+    /// Whether the attribute `name` is to be returned. Operational attributes are omitted
+    /// unless named explicitly (never by an empty attribute list or `*`).
+    fn wants(&self, name: &str, operational: bool) -> bool {
+        if operational {
+            return self
+                .attributes
+                .iter()
+                .any(|asked| asked.eq_ignore_ascii_case(name));
+        }
         if self.attributes.is_empty() {
             return true;
         }
@@ -740,6 +762,12 @@ fn satisfies(filter: &Filter, entry: &Entry) -> bool {
             .flat_map(|(_, values)| values.iter())
             .collect::<Vec<_>>()
     };
+    let has_binary = |name: &str| {
+        entry
+            .binary
+            .iter()
+            .any(|(attribute, values)| attribute.eq_ignore_ascii_case(name) && !values.is_empty())
+    };
     match filter {
         Filter::And(parts) => parts.iter().all(|part| satisfies(part, entry)),
         Filter::Or(parts) => parts.iter().any(|part| satisfies(part, entry)),
@@ -747,7 +775,7 @@ fn satisfies(filter: &Filter, entry: &Entry) -> bool {
         Filter::Equals(name, wanted) => values(name)
             .iter()
             .any(|value| value.eq_ignore_ascii_case(wanted)),
-        Filter::Present(name) => !values(name).is_empty(),
+        Filter::Present(name) => !values(name).is_empty() || has_binary(name),
     }
 }
 
@@ -781,7 +809,7 @@ fn in_scope(dn: &str, base: &str, scope: Scope) -> bool {
 fn entry_message(id: &[u8], entry: &Entry, search: &Search) -> Vec<u8> {
     let mut attributes = Vec::new();
     for (name, values) in &entry.attributes {
-        if values.is_empty() || !search.wants(name) {
+        if values.is_empty() || !search.wants(name, entry.is_operational(name)) {
             continue;
         }
         let mut one = encode(0x04, name.as_bytes());
@@ -791,6 +819,22 @@ fn entry_message(id: &[u8], entry: &Entry, search: &Search) -> Vec<u8> {
             values
                 .iter()
                 .flat_map(|value| encode(0x04, value.as_bytes()))
+                .collect()
+        };
+        one.extend(encode(0x31, &listed));
+        attributes.extend(encode(0x30, &one));
+    }
+    for (name, values) in &entry.binary {
+        if values.is_empty() || !search.wants(name, entry.is_operational(name)) {
+            continue;
+        }
+        let mut one = encode(0x04, name.as_bytes());
+        let listed: Vec<u8> = if search.types_only {
+            Vec::new()
+        } else {
+            values
+                .iter()
+                .flat_map(|value| encode(0x04, value))
                 .collect()
         };
         one.extend(encode(0x31, &listed));

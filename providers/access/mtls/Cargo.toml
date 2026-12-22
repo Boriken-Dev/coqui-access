@@ -22,7 +22,7 @@ coqui-access-claims.workspace = true
 [dev-dependencies]
 # A sealed table of a database, read again under another key.
 coqui-access-kit = { workspace = true, features = ["db"] }
-coqui-db = { workspace = true, features = ["records", "databases"] }
+coqui-db = { workspace = true, features = ["records", "databases", "testing"] }
 coqui-peer-tls = { workspace = true, features = ["ca", "generate"] }
 rcgen.workspace = true
 tempfile.workspace = true

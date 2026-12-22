@@ -69,6 +69,7 @@ fn claims(pairs: &[(&str, &[&str])]) -> Lookup {
                 .collect(),
             certificate: None,
         }),
+        ..Lookup::default()
     }
 }
 
@@ -314,6 +315,7 @@ fn a_lookup_that_is_not_by_claims_goes_to_the_directory_as_it_is() {
         by: "id".to_owned(),
         value: "x".to_owned(),
         claims: None,
+        ..Lookup::default()
     };
     assert_eq!(
         found(
@@ -328,6 +330,7 @@ fn a_lookup_that_is_not_by_claims_goes_to_the_directory_as_it_is() {
         by: "claims".to_owned(),
         value: "label".to_owned(),
         claims: None,
+        ..Lookup::default()
     };
     assert!(matches!(
         Matcher::default()
@@ -346,12 +349,14 @@ fn a_filter_lookup_is_never_passed_through_to_the_directory() {
             by: "filter".to_owned(),
             value: "(uid=*)".to_owned(),
             claims: None,
+            ..Lookup::default()
         },
         // Even with claims: only a claims lookup is templated.
         Lookup {
             claims: Some(Claims::default()),
             by: "filter".to_owned(),
             value: "(uid=*)".to_owned(),
+            ..Lookup::default()
         },
     ] {
         let result = Matcher::default().resolve(&lookup, &directory).unwrap();

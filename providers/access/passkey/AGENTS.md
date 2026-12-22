@@ -28,14 +28,15 @@ pub enum Algorithm { Es256, Es384, Rs256, Eddsa }               // Algorithm::DE
 pub enum OnRegression { Disable /* default */, Refuse }
     // each a coqui_builder::Leaf: lower-case words; as_str()
 pub struct PasskeyAccount { pub name, pub id: String, pub display_name: Option<String>, pub groups: Vec<String>,
-    pub disabled: bool, pub made_unix: Option<i64>, pub credentials: Vec<StoredCredential> }
+    pub disabled: bool, pub made_unix: Option<i64>, pub credentials: Vec<StoredCredential>, pub owner: Option<String> }
 pub struct StoredCredential { pub id: String, pub label: Option<String>, pub made_unix: i64,
     pub used_unix: Option<i64>, pub disabled: bool, pub key: String }
 pub struct PendingRegistration { pub name, pub id: String, pub display_name: Option<String>, pub state: String,
-    pub created_unix: i64 }
+    pub created_unix: i64, pub owner: Option<String> }
 pub struct Ceremony { pub challenge: String, pub name: Option<String>, pub source: Option<String>,
     pub created_unix: i64, pub state: String }
-    // each non_exhaustive, derives ToValue/FromValue/Schema, Debug redacts; Keyed by name (Ceremony by challenge)
+    // each non_exhaustive, derives ToValue/FromValue/Schema, Debug redacts; Keyed by name (Ceremony by challenge);
+    // PasskeyAccount and PendingRegistration Keyed::account() return `owner` else `name`
 pub struct PasskeysBuilder;                                    // Debug
 impl PasskeysBuilder {
     pub fn rp_id(self, impl Into<String>) -> Self;             // required: the registrable domain
@@ -56,6 +57,7 @@ impl PasskeysBuilder {
     pub fn max_response_bytes(self, Limit) -> Self;            // default 65 536
     pub fn ceremony_limits(self, coqui_peer::WaitingLimits) -> Self;
     pub fn counter_regression(self, OnRegression) -> Self;
+    pub fn owned_only(self, bool) -> Self;                       // default false; true refuses unowned records
     pub fn record_limits(self, RecordLimits) -> Self;
     pub fn table(self, Arc<dyn Table<PasskeyAccount>>) -> Self;          // default MemoryTable
     pub fn pending(self, Arc<dyn Table<PendingRegistration>>) -> Self;   // default MemoryTable
@@ -107,9 +109,20 @@ than required, `resident_key` other than required, `allow_subdomains`, `allow_an
 - `disabled` or `groups` alone change the account (`GUATIAO_ERR_NOT_FOUND` when there is none).
   `reset` takes every passkey and any registration waiting away and keeps the account. `unlock` is
   ignored (a passkey has no lockout) and begins nothing. `expires_unix` is refused.
+- Ownership (`owner`, `only`, `claim`): `begin` carries `owner` into `PendingRegistration` without
+  modifying `accounts` (so a gone owner's record stays intact until confirmation). Confirming requires
+  matching `PendingRegistration::owner` (`GUATIAO_ERR_NOT_FOUND` otherwise, leaving the pending entry)
+  and atomically creates a fresh record, renames an owner's old-named record (keeping its `id`), or
+  replaces a gone owner's record whole. `only` clears existing passkeys of that owner upon confirmation
+  in one write. `claim` sets `owner` on an unowned record (`error::others()` on another's);
+  `error::disabled()` refuses adding/replacing on a disabled record of the same owner; `error::unowned()`
+  refuses `owner` mismatch with unowned records; `error::others()` refuses a credential id held by
+  another account; `error::full()` refuses past `max_credentials`. Changes (`remove:`, `label:`,
+  `disabled`, `groups`, `reset`, `unlock`) with an `owner` return `GUATIAO_ERR_NOT_FOUND` unless the
+  record belongs to that owner.
 - `remove(name)` drops the account and its waiting registration. `accounts()` fills
-  `AccountInfo::credentials` (`synced` is the authenticator's backup eligibility); `waiting()` lists
-  the names with a registration waiting.
+  `AccountInfo::owner` and `AccountInfo::credentials` (`synced` is the authenticator's backup eligibility);
+  `waiting()` lists the names with a registration waiting; `lookup` fills `Person::owner` (and respects `owned_only`).
 - Who may call `put` is the consumer's; the recommended gate is in the sign-in page.
 
 ## Signing in
@@ -130,7 +143,7 @@ than required, `resident_key` other than required, `allow_subdomains`, `allow_an
   the account's; a disabled account or passkey; a synced passkey under `reject_synced` (registered
   before it was set; a named challenge lists none); a passkey the account does not hold; anything
   `webauthn-rs-core` refuses (origin, RP ID hash, challenge, type, signature, user verification).
-  Success is `Valid(Lookup { by: "id", value: <account id>, claims })` with `passkey.credential`,
+  Success is `Valid(Lookup { by: "id", value: <account id>, claims, owner })` with `passkey.credential`,
   `passkey.user_verified` and `passkey.synced` (`"true"`/`"false"`). The counter, the backup flags
   and `used_unix` are written under the table's lock before the answer; a failing write is
   `GUATIAO_ERR_INTERNAL`, never `Valid`.

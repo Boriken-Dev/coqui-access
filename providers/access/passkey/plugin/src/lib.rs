@@ -124,6 +124,9 @@ pub struct PasskeyConfig {
     /// What a counter that does not rise does: `disable` the passkey or only `refuse` the answer.
     #[map(default)]
     pub counter_regression: OnRegression,
+    /// Rejects sign-ins and lookups for records without an owner.
+    #[map(default)]
+    pub owned_only: bool,
     /// How large a record's fields may be: `groups`, `field_bytes`, `email_bytes`,
     /// `display_name_bytes`, each a number or `none` for no bound.
     #[map(default)]
@@ -288,6 +291,7 @@ impl TryFrom<PasskeyConfig> for PasskeyProvider {
             .max_response_bytes(config.max_response_bytes)
             .ceremony_limits(limits)
             .counter_regression(config.counter_regression)
+            .owned_only(config.owned_only)
             .record_limits(config.record_limits);
         if let Some(name) = config.rp_name {
             builder = builder.rp_name(name);
@@ -468,5 +472,18 @@ mod tests {
             ..base
         };
         assert!(PasskeyProvider::try_from(memory).is_ok());
+    }
+
+    #[test]
+    fn owned_only_reads_from_configuration() {
+        let mut partial = Partial::new();
+        partial.put("rp_id", "portal.example".to_owned()).unwrap();
+        partial
+            .put("origins", vec!["https://portal.example".to_owned()])
+            .unwrap();
+        partial.put("owned_only", true).unwrap();
+        let config: PasskeyConfig = partial.build().unwrap();
+        assert!(config.owned_only);
+        assert!(PasskeyProvider::try_from(config).is_ok());
     }
 }

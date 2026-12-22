@@ -71,10 +71,16 @@ pub(crate) fn by_ca(
             by: "claims".to_owned(),
             value: fields.fingerprint.canonical(),
             claims,
+            ..Lookup::default()
         })));
     }
     Ok(Some(match pick(&fields.to_map(), account) {
-        Picked::Found { by, value } => Verdict::Valid(Lookup { by, value, claims }),
+        Picked::Found { by, value } => Verdict::Valid(Lookup {
+            by,
+            value,
+            claims,
+            ..Lookup::default()
+        }),
         Picked::Ambiguous => Verdict::Invalid,
         _ => Verdict::Unknown,
     }))

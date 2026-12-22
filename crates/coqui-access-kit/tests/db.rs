@@ -497,6 +497,7 @@ on_both!(
     tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key,
     of_account_and_remove_account_use_account_index_and_handle_unreadable,
     a_nul_in_a_key_or_an_account_is_refused_and_finds_nothing,
+    mutate_removes_and_puts_atomically_and_rolls_back_on_failure,
 );
 
 fn tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key(db: &Db) {
@@ -649,4 +650,45 @@ fn a_nul_in_a_key_or_an_account_is_refused_and_finds_nothing(db: &Db) {
     assert_eq!(tables.remove_account(&["ana\0"]).unwrap().total(), 0);
     assert_eq!(pins.load().unwrap(), before);
     assert_eq!(tables.remove_account(&["ana\0", "ana"]).unwrap().total(), 1);
+}
+
+fn mutate_removes_and_puts_atomically_and_rolls_back_on_failure(db: &Db) {
+    let tables = db.open();
+    let keys = tables.table::<Account>(KEYS);
+    keys.put(account("ana")).unwrap();
+    keys.put(account("ben")).unwrap();
+    tables
+        .table::<StrayOwned>(KEYS)
+        .put(StrayOwned {
+            id: "lost".to_owned(),
+            owner: "id-lost".to_owned(),
+        })
+        .unwrap();
+    let before = keys.load().unwrap().revision;
+
+    // Removing an old record and putting a new one bumps revision once.
+    keys.mutate(&mut |_| {
+        Ok(coqui_access_kit::TableChange::replace_with(
+            vec!["ana".to_owned()],
+            vec![account("ana-renamed")],
+        ))
+    })
+    .unwrap();
+    let after = keys.load().unwrap();
+    assert_eq!(after.revision.get(), before.get() + 1);
+    assert_eq!(after.records, [account("ana-renamed"), account("ben")]);
+
+    // A failure mid-mutate (putting over an unreadable row) rolls back the removal too.
+    let err = keys
+        .mutate(&mut |_| {
+            Ok(coqui_access_kit::TableChange::replace_with(
+                vec!["ben".to_owned()],
+                vec![account("lost")],
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(err, SourceError::Unreadable);
+    let kept = keys.load().unwrap();
+    assert_eq!(kept.revision, after.revision);
+    assert_eq!(kept.records, [account("ana-renamed"), account("ben")]);
 }
