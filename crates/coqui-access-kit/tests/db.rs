@@ -493,7 +493,10 @@ struct OldRevision {
     revision: i64,
 }
 
-on_both!(tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key);
+on_both!(
+    tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key,
+    of_account_and_remove_account_use_account_index_and_handle_unreadable,
+);
 
 fn tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key(db: &Db) {
     use coqui_db::records::Table as RecordTable;
@@ -540,4 +543,90 @@ fn tables_made_before_the_account_column_gain_it_and_rows_go_by_their_key(db: &D
     let removed = tables.remove_account(&["ana", "id-ana"]).unwrap();
     assert_eq!(removed.total(), 1);
     assert_eq!(keys.load().unwrap().records, [account("ben")]);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, ToValue, FromValue)]
+#[map(crate = ::coqui_access::guatiao)]
+struct StrayOwned {
+    id: String,
+    owner: String,
+}
+
+impl Keyed for StrayOwned {
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+
+    fn account(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(&self.owner))
+    }
+}
+
+fn of_account_and_remove_account_use_account_index_and_handle_unreadable(db: &Db) {
+    let tables = db.open();
+    let pins = tables.table::<Pin>(PINS);
+    let other_kind = tables.table::<Pin>("test:other_pins");
+    let pin = |id: &str, account: &str| Pin {
+        id: id.to_owned(),
+        account: account.to_owned(),
+    };
+    pins.put(pin("p1", "id-ana")).unwrap();
+    pins.put(pin("p2", "id-ana")).unwrap();
+    pins.put(pin("p3", "id-ben")).unwrap();
+    pins.put(pin("p4", "id-ana\nline")).unwrap();
+    pins.put(pin("p5", "id-ana\0nul1")).unwrap();
+    pins.put(pin("p6", "id-ana\0nul2")).unwrap();
+    other_kind.put(pin("p9", "id-ana")).unwrap();
+
+    // An unreadable row owned by id-ana and one owned by id-ben.
+    let stray = tables.table::<StrayOwned>(PINS);
+    stray
+        .put(StrayOwned {
+            id: "bad-ana".to_owned(),
+            owner: "id-ana".to_owned(),
+        })
+        .unwrap();
+    stray
+        .put(StrayOwned {
+            id: "bad-ben".to_owned(),
+            owner: "id-ben".to_owned(),
+        })
+        .unwrap();
+
+    assert_eq!(
+        pins.of_account("id-ana").unwrap(),
+        [pin("p1", "id-ana"), pin("p2", "id-ana")]
+    );
+    assert_eq!(pins.of_account("id-ben").unwrap(), [pin("p3", "id-ben")]);
+    assert_eq!(
+        pins.of_account("id-ana\nline").unwrap(),
+        [pin("p4", "id-ana\nline")]
+    );
+    assert_eq!(
+        pins.of_account("id-ana\0nul1").unwrap(),
+        [pin("p5", "id-ana\0nul1")]
+    );
+    assert_eq!(
+        pins.of_account("id-ana\0nul2").unwrap(),
+        [pin("p6", "id-ana\0nul2")]
+    );
+    assert!(pins.of_account("nobody").unwrap().is_empty());
+
+    let rev_before = pins.load().unwrap().revision;
+    let other_rev_before = other_kind.load().unwrap().revision;
+    assert_eq!(pins.remove_account("nobody").unwrap(), 0);
+    assert_eq!(pins.load().unwrap().revision, rev_before);
+
+    // Removes readable and unreadable rows for id-ana, leaving id-ben and other kinds.
+    assert_eq!(pins.remove_account("id-ana").unwrap(), 3);
+    assert_ne!(pins.load().unwrap().revision, rev_before);
+    assert_eq!(other_kind.load().unwrap().revision, other_rev_before);
+    assert!(pins.of_account("id-ana").unwrap().is_empty());
+    assert_eq!(pins.get("bad-ana"), Ok(None));
+    assert_eq!(pins.of_account("id-ben").unwrap(), [pin("p3", "id-ben")]);
+    assert_eq!(pins.get("bad-ben"), Err(SourceError::Unreadable));
+    assert_eq!(
+        other_kind.of_account("id-ana").unwrap(),
+        [pin("p9", "id-ana")]
+    );
 }

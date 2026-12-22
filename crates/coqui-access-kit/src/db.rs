@@ -618,4 +618,43 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T> {
             Ok((removed, removed > 0))
         })
     }
+
+    fn of_account(&self, account: &str) -> Result<Vec<T>, SourceError>
+    where
+        T: Keyed,
+    {
+        let rows = self
+            .tables
+            .store
+            .read(|tx| {
+                tx.find(
+                    &self.tables.records,
+                    &Filter::eq("kind", self.kind).and(Filter::eq("account", account)),
+                    &Order::by_key(),
+                    usize::MAX,
+                )
+            })
+            .map_err(|error| unavailable(&error))?;
+        let mut records = Vec::with_capacity(rows.len());
+        for stored in rows {
+            if let Read::Record(record) = self.read(&stored.row)? {
+                records.push(record);
+            }
+        }
+        Ok(records)
+    }
+
+    fn remove_account(&self, account: &str) -> Result<usize, SourceError>
+    where
+        T: Keyed,
+    {
+        let whose = Filter::eq("kind", self.kind).and(
+            Filter::eq("account", account)
+                .or(Filter::is_null("account").and(Filter::eq("key", account))),
+        );
+        self.write(|tx| {
+            let removed = tx.delete_where(&self.tables.records, &whose)?;
+            Ok((usize::try_from(removed).unwrap_or(usize::MAX), removed > 0))
+        })
+    }
 }
