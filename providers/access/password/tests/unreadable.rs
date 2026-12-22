@@ -99,7 +99,7 @@ fn a_password_account_that_cannot_be_read_is_held_and_refused() {
     );
     let lost = &listed[1];
     assert_eq!((lost.name.as_str(), lost.unreadable), ("lost", Some(true)));
-    assert!(lost.is_unreadable() && lost.id.is_empty() && lost.disabled.is_none());
+    assert!(lost.is_unreadable() && lost.id == lost.name && lost.disabled.is_none());
 
     // The accounts that read are as they were, and nobody is still nobody.
     assert!(matches!(

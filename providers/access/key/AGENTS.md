@@ -62,8 +62,8 @@ impl Accounts for Keys { /* accounts, put, remove */ }
 A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
 no longer given, say). The provider never answers "no such account" for it:
 
-- `accounts()` lists it under its key (the name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` empty, nothing
-  else. A host treats it as enrolled and refused.
+- `accounts()` lists it under its key (the name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` the same key,
+  nothing else. A host treats it as enrolled and refused.
 - `lookup` by `name` of that name, and by `id` or `email` finding nobody while the table holds one, are `GUATIAO_ERR_INTERNAL`
   (could not find out), never `None`. `put` of that name (any change, any intent) is `GUATIAO_ERR_INTERNAL`.
 - `authenticate` of a key that matches no record read stays `Unknown`: it lets nobody in.

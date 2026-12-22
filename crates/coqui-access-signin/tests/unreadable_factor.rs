@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use coqui_access::{
-    AccountInfo, AccountPut, Accounts, Attempt, Authenticator, Directory, Factor, Person,
-    SignInContext, SignInDecision, SignInPolicy, Verdict, methods, purposes,
+    AccountPut, Accounts, Attempt, Authenticator, Directory, Factor, Person, SignInContext,
+    SignInDecision, SignInPolicy, Verdict, methods, purposes,
 };
 use coqui_access_kit::Sealer;
 use coqui_access_kit::db::{AccessTables, TableNames};
 use coqui_access_password::{AccountRecord, PasswordAccounts};
-use coqui_access_signin::{RuleDef, SignInRules};
+use coqui_access_signin::{Enrolment, RuleDef, SignInRules, enrolment};
 use coqui_access_totp::{PendingTotp, TotpAccounts, TotpRecord};
 use coqui_db::records::{RecordSchema, Store};
 use coqui_db::{Location, Settings};
@@ -82,16 +82,12 @@ impl Host {
         }
     }
 
-    /// Whether `person` holds a code, from what the provider lists: an account it cannot read
-    /// holds one (`AccountInfo::unreadable`), one an administrator reset does not.
+    /// Whether `person` is asked for a code: they have one, or nobody can tell.
     fn has_code(&self, person: &Person) -> bool {
-        let listed = self
-            .codes
-            .accounts()
-            .expect("the codes could not be listed");
-        listed.iter().any(|info: &AccountInfo| {
-            info.name == person.id && (info.is_unreadable() || info.reset != Some(true))
-        })
+        match enrolment(&self.codes, &person.id, &[], |_| true) {
+            Enrolment::Enrolled | Enrolment::CannotTell => true,
+            Enrolment::Reset | Enrolment::NotEnrolled => false,
+        }
     }
 
     fn decide(&self, person: &Person, done: &[&str]) -> SignInDecision {

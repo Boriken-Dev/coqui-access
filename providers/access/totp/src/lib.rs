@@ -957,10 +957,7 @@ impl Accounts for TotpAccounts {
                         unlocked_unix: record.unlocked_unix,
                         ..AccountInfo::default()
                     })
-                    .chain(records.unreadable().iter().map(|key| AccountInfo {
-                        id: key.clone(),
-                        ..AccountInfo::unreadable_at(key)
-                    }))
+                    .chain(records.unreadable().iter().map(AccountInfo::unreadable_at))
                     .collect())
             })
             .map_err(|reason| reason.reading("one-time code table"))

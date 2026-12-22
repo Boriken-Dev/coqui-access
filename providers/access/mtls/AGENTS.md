@@ -121,7 +121,8 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
 A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
 no longer given, say). The provider never answers "no such account" for it:
 
-- `accounts()` lists it under its key (the peer's name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` empty.
+- `accounts()` lists it under its key (the peer's name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` the same
+  key.
   A host treats it as enrolled and refused.
 - `authenticate` of a certificate (or key) that no readable peer pins, while the table holds one it cannot read, is
   `GUATIAO_ERR_INTERNAL`: that peer may pin it, disabled, so neither the CA nor the waiting list answers. With no certificate it
