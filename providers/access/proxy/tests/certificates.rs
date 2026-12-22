@@ -293,3 +293,54 @@ fn a_subject_header_with_the_default_account_names_its_common_name() {
         })
     );
 }
+
+#[test]
+fn a_chain_with_a_certificate_that_does_not_parse_is_invalid() {
+    let one = client(vec![email("one@example.org")]);
+    let account = vec![Pick::new("san.email", "email")];
+    let garbage = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for (encoding, value) in [
+        (
+            CertificateEncoding::DerBase64,
+            format!("{},AAAA", BASE64.encode(&one.der)),
+        ),
+        (
+            CertificateEncoding::PemUrl,
+            url(&format!("{}{garbage}", one.pem)),
+        ),
+        (
+            CertificateEncoding::Auto,
+            format!("{},AAAA", BASE64.encode(&one.der)),
+        ),
+    ] {
+        assert_eq!(
+            proxy(encoding, account.clone())
+                .authenticate(from_proxy(&[("x-client-cert", value)]))
+                .unwrap(),
+            Verdict::Invalid,
+            "{encoding:?}"
+        );
+    }
+}
+
+#[test]
+fn auto_tells_the_encodings_apart_and_pem_url_stays_the_default() {
+    let one = client(vec![email("one@example.org")]);
+    let account = vec![Pick::new("san.email", "email")];
+    for value in [
+        url(&one.pem),
+        BASE64.encode(&one.der),
+        one.pem.replace('\n', "\t"),
+    ] {
+        assert_eq!(
+            proxy(CertificateEncoding::Auto, account.clone())
+                .authenticate(from_proxy(&[("x-client-cert", value)]))
+                .unwrap(),
+            by_email("one@example.org", &one.der)
+        );
+    }
+    assert_eq!(
+        ProxyWordConfig::default().certificate_encoding,
+        CertificateEncoding::PemUrl
+    );
+}

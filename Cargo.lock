@@ -561,10 +561,15 @@ name = "coqui-access-claims"
 version = "0.1.0"
 dependencies = [
  "coqui-access",
+ "coqui-builder",
+ "coqui-net-acl",
  "coqui-peer-tls",
  "data-encoding",
+ "percent-encoding",
  "rcgen",
+ "rustls-pki-types",
  "sha2 0.11.1",
+ "subtle",
  "x509-parser",
 ]
 
@@ -783,13 +788,10 @@ dependencies = [
  "coqui-access-claims",
  "coqui-access-kit",
  "coqui-builder",
- "coqui-net-acl",
- "coqui-peer-tls",
  "data-encoding",
  "guatiao-builder",
  "percent-encoding",
  "rcgen",
- "rustls-pki-types",
 ]
 
 [[package]]
