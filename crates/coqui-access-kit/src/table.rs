@@ -351,6 +351,25 @@ pub trait Table<T>: Send + Sync {
         self.update(&mut |records| make(records.iter().find(|record| record.key() == key)))
     }
 
+    /// Puts `record` in place of whatever is held under its key, readable or not: an
+    /// administrator's way out of a record that cannot be read, which [`put`](Table::put)
+    /// refuses to write over.
+    ///
+    /// The default removes and then puts, with a moment between them when nobody holds the
+    /// key. A table that keeps unreadable records does it in one write, so that an account is
+    /// never seen without one.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::ReadOnly`] by default, else when the table cannot be written.
+    fn replace(&self, record: T) -> Result<(), SourceError>
+    where
+        T: Keyed,
+    {
+        self.remove(&record.key())?;
+        self.put(record)
+    }
+
     /// Removes every record `condition` holds for, and answers how many went.
     ///
     /// The default loads the records and removes each through [`remove`](Table::remove), a
@@ -650,6 +669,19 @@ impl<T: Keyed + Clone> Reloading<T> {
             Ok(record)
         })?;
         made.ok_or_else(|| SourceError::invalid("the table did not update"))
+    }
+
+    /// Puts `record` in place of whatever is held under its key, readable or not
+    /// ([`Table::replace`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record is invalid or the table refuses the write.
+    pub fn replace(&self, record: T) -> Result<(), SourceError> {
+        (self.validate)(std::slice::from_ref(&record))?;
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        self.table.replace(record)?;
+        self.refresh(&mut latest)
     }
 
     /// Removes the record with `key`; `true` when there was one.

@@ -340,6 +340,7 @@ pub trait Table<T>: Send + Sync {
     fn update(&self, make: &mut Update<'_, T>) -> Result<(), SourceError>;   // default: load, make, put
     fn get(&self, key: &str) -> Result<Option<T>, SourceError> where T: Keyed;   // default: load, find; override to read one record
     fn update_one(&self, key: &str, make: &mut UpdateOne<'_, T>) -> Result<(), SourceError> where T: Keyed;   // default: update, find
+    fn replace(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // over an unreadable record too; default: remove, then put; DbTable in one write
     fn remove_where(&self, condition: &mut dyn FnMut(&T) -> bool) -> Result<usize, SourceError> where T: Keyed;   // how many went; default: load, remove each match (a write apiece); MemoryTable and FileTable do it in one write, none when nothing matches
 }
 pub type Update<'a, T> = dyn FnMut(&[T]) -> Result<Option<T>, SourceError> + 'a;   // records read -> the record to put, or None
@@ -357,6 +358,7 @@ impl<T: Keyed + Clone> Reloading<T> {
         // straight from the table, only that record validated: a bad record is an error for its key alone; Unreadable, never None, for one held unread
     pub fn update_one<R>(&self, key: &str, make: impl FnOnce(Option<&T>) -> Result<(Option<T>, R), SourceError>) -> Result<R, SourceError>;
         // as put_with for one record; the result must keep `key`
+    pub fn replace(&self, record: T) -> Result<(), SourceError>;   // Table::replace, validated
     pub fn remove(&self, key: &str) -> Result<bool, SourceError>;
 }
 pub fn check_keys<T: Keyed>(records: &[T], max: usize) -> Result<(), SourceError>;

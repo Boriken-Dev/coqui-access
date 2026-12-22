@@ -483,6 +483,27 @@ impl fmt::Debug for TotpAccounts {
     }
 }
 
+/// `record` with an administrator's reset, unlock and disabled of `account` applied at `now`.
+fn administered(mut record: TotpRecord, account: &AccountPut, now: i64) -> TotpRecord {
+    if account.reset {
+        record.reset = true;
+        record.secret = String::new();
+        record.codes = Vec::new();
+        record.last_step = None;
+    }
+    if account.unlock {
+        record.unlocked_unix = Some(now);
+    }
+    if account.unlock || account.reset {
+        record.failures = 0;
+        record.locked_until_unix = None;
+    }
+    if let Some(disabled) = account.disabled {
+        record.disabled = disabled;
+    }
+    record
+}
+
 impl TotpAccounts {
     /// Options for the provider, kept in memory unless
     /// [`table`](TotpBuilder::table) says otherwise.
@@ -625,72 +646,44 @@ impl TotpAccounts {
     /// A reset of a record that cannot be read replaces it with a reset mark (an unlock of one
     /// is "could not find out"): the way out for an administrator whose sealing key is gone.
     fn administer(&self, account: &AccountPut) -> Result<PutOutcome, ProviderError> {
-        match self.administer_held(account, None) {
-            Err(SourceError::Unreadable) if account.reset => {
-                self.records
-                    .remove(&account.name)
-                    .map_err(|reason| reason.writing("one-time code table"))?;
-                let mark = TotpRecord {
-                    name: account.name.clone(),
-                    label: None,
-                    secret: String::new(),
-                    algorithm: self.algorithm.as_str().to_owned(),
-                    digits: self.digits,
-                    period: self.period,
-                    last_step: None,
-                    codes: Vec::new(),
-                    disabled: false,
-                    made_unix: None,
-                    failures: 0,
-                    locked_until_unix: None,
-                    reset: true,
-                    unlocked_unix: None,
-                };
-                // An intent was met by the record there was; the mark takes its place.
-                let replaced = AccountPut {
-                    intent: None,
-                    ..account.clone()
-                };
-                self.administer_held(&replaced, Some(mark))
-            }
-            other => other,
-        }
-        .map_err(|reason| reason.writing("one-time code table"))
-        .and_then(|found| self.reset_pending(account, found))
-    }
-
-    /// Applies `account`'s reset, unlock and disabled to its record under the table's lock;
-    /// whether there was one. `mark` is written as the record when there is none.
-    fn administer_held(
-        &self,
-        account: &AccountPut,
-        mark: Option<TotpRecord>,
-    ) -> Result<bool, SourceError> {
         let now = self.now();
-        self.records.update_one(&account.name, |current| {
+        let held = self.records.update_one(&account.name, |current| {
             check_intent(account.intent, current.is_some())?;
-            let Some(current) = current.or(mark.as_ref()) else {
+            let Some(current) = current else {
                 return Ok((None, false));
             };
-            let mut next = current.clone();
-            if account.reset {
-                next.reset = true;
-                next.secret = String::new();
-                next.codes = Vec::new();
-                next.last_step = None;
-            }
-            if account.unlock {
-                next.unlocked_unix = Some(now);
-            }
-            if account.unlock || account.reset {
-                next.failures = 0;
-                next.locked_until_unix = None;
-            }
-            if let Some(disabled) = account.disabled {
-                next.disabled = disabled;
-            }
-            Ok((Some(next), true))
-        })
+            Ok((Some(administered(current.clone(), account, now)), true))
+        });
+        let found = match held {
+            // One write, so the person is never seen without a record between the two.
+            Err(SourceError::Unreadable) if account.reset => self
+                .records
+                .replace(administered(self.lost(&account.name), account, now))
+                .map(|()| true),
+            held => held,
+        }
+        .map_err(|reason| reason.writing("one-time code table"))?;
+        self.reset_pending(account, found)
+    }
+
+    /// What stands for a record that cannot be read while an administrator resets it.
+    fn lost(&self, name: &str) -> TotpRecord {
+        TotpRecord {
+            name: name.to_owned(),
+            label: None,
+            secret: String::new(),
+            algorithm: self.algorithm.as_str().to_owned(),
+            digits: self.digits,
+            period: self.period,
+            last_step: None,
+            codes: Vec::new(),
+            disabled: false,
+            made_unix: None,
+            failures: 0,
+            locked_until_unix: None,
+            reset: true,
+            unlocked_unix: None,
+        }
     }
 
     /// After an administrator's change: a reset takes any enrolment waiting away too.

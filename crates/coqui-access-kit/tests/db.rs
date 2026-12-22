@@ -195,6 +195,18 @@ fn an_unreadable_record_fails_its_own_key_only_and_is_never_written_over(db: &Db
     assert!(accounts.update(&mut |_| Ok(Some(account("bad")))).is_err());
     assert_eq!(accounts.load().unwrap().revision, before, "nothing written");
     assert!(accounts.get("bad").is_err(), "still there, as it was");
+    // An administrator may put another in its place: one write, never a moment without a record.
+    accounts.replace(account("bad")).unwrap();
+    let replaced = accounts.load().unwrap();
+    assert!(replaced.unreadable.is_empty());
+    assert_eq!(replaced.revision.get(), before.get() + 1, "one change");
+    tables
+        .table::<Stray>(KEYS)
+        .replace(Stray {
+            name: "bad".to_owned(),
+        })
+        .unwrap();
+    assert!(accounts.get("bad").is_err());
     // It can be removed, and then the key is free.
     assert!(accounts.remove("bad").unwrap());
     accounts.put_new(account("bad")).unwrap();

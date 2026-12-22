@@ -301,7 +301,8 @@ impl<T> Clone for Sealing<T> {
 /// A record that cannot be read or opened is listed in [`Snapshot::unreadable`] and left out
 /// of a whole read; a [`get`](Table::get) of its key is [`SourceError::Unreadable`]; it is
 /// never written over ([`put_new`](Table::put_new) on its key is [`SourceError::Taken`], `put`
-/// and `update_one` [`SourceError::Unreadable`]); `remove` takes it.
+/// and `update_one` [`SourceError::Unreadable`]); `remove` takes it, and
+/// [`replace`](Table::replace) puts another in its place.
 pub struct DbTable<T> {
     tables: AccessTables,
     kind: &'static str,
@@ -522,6 +523,17 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T> {
         T: Keyed,
     {
         self.write(|tx| Ok(((), self.write_in(tx, &record, true)?)))
+    }
+
+    fn replace(&self, record: T) -> Result<(), SourceError>
+    where
+        T: Keyed,
+    {
+        let row = self.row(&record)?;
+        self.write(|tx| {
+            tx.put(&self.tables.records, &row)?;
+            Ok(((), true))
+        })
     }
 
     fn remove(&self, key: &str) -> Result<bool, SourceError> {
