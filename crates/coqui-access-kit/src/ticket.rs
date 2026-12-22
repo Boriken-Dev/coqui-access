@@ -42,7 +42,7 @@ pub(crate) fn table_error_message(error: SourceError, unreadable: &str) -> Strin
 pub(crate) fn check_nonzero_limits(checks: &[(&str, bool)]) -> Result<(), String> {
     for &(name, is_zero) in checks {
         if is_zero {
-            return Err(format!("{name} must be at least 1, or none for no limit"));
+            return Err(format!("{name} must be at least 1"));
         }
     }
     Ok(())

@@ -193,7 +193,8 @@ pub enum Found {
 pub enum Tried {
     /// One try was counted and held for the provider check.
     Held(Trying),
-    /// Gone, expired, or its tries are used up.
+    /// Gone, expired, or its tries are used up. A record whose tries are used up stays until its
+    /// end, so that a last try still being judged can complete it.
     Ended,
 }
 

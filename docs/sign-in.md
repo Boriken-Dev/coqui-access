@@ -99,7 +99,7 @@ sign-in is pending.
 
 When the first factor passes and the sign-in policy offers more steps, `coqui_access_kit::flow::Flow`
 holds the waiting sign-in in a `Table<WaitingRecord>` under the token's digest (domain `"flow"`),
-and a browser carries the token in a `SessionCookie::new("__Host-…-pending")` cookie (with
+and a browser carries the token in a `SessionCookie::new("__Host-app-pending")` cookie (with
 `own_page` on each step). When the policy is satisfied, `Next::Complete { who, .. }` hands
 `who` directly to `Sessions::issue`.
 
@@ -256,9 +256,16 @@ fn later_step(
     let Ok(attempt) = gate.throttle.begin_step(&person.id) else {
         return Ok(StepOutcome::TryAgain);
     };
-    let Tried::Held(trying) = gate.flow.begin_try(waiting)? else {
-        gate.throttle.not_judged(attempt);
-        return Ok(StepOutcome::StartAgain);
+    let trying = match gate.flow.begin_try(waiting) {
+        Ok(Tried::Held(trying)) => trying,
+        Ok(Tried::Ended) => {
+            gate.throttle.not_judged(attempt);
+            return Ok(StepOutcome::StartAgain);
+        }
+        Err(error) => {
+            gate.throttle.not_judged(attempt);
+            return Err(error.into());
+        }
     };
     let verdict = gate.authenticator.authenticate(Attempt {
         name: Some(person.id.clone()),
@@ -272,15 +279,16 @@ fn later_step(
             gate.flow.not_judged(trying)?;
             return Ok(StepOutcome::TryAgain);
         }
-        Ok(Verdict::Unknown | Verdict::Invalid) => return Ok(StepOutcome::Refused),
-        Ok(Verdict::Valid(_)) => {
+        // Right, and for this person: a code of somebody else's is a wrong one.
+        Ok(Verdict::Valid(named)) if named.by == "id" && named.value == person.id => {
             gate.throttle.succeeded(attempt);
             Factor {
                 method: methods::TOTP.to_owned(),
                 provider: Some(gate.provider_id.to_owned()),
-                person: Some(person.id.clone()),
+                person: Some(named.value),
             }
         }
+        Ok(_) => return Ok(StepOutcome::Refused),
     };
     let mut step = trying.pass(factor, Marks::default())?;
     loop {
