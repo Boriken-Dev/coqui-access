@@ -29,7 +29,7 @@ enum Backend {
     Memory,
     Sqlite {
         _dir: tempfile::TempDir,
-        tables: AccessTables,
+        tables: Box<AccessTables>,
     },
 }
 
@@ -54,7 +54,7 @@ impl Backend {
         .unwrap();
         Self::Sqlite {
             _dir: dir,
-            tables: AccessTables::new(Arc::new(store), TableNames::default()),
+            tables: Box::new(AccessTables::new(Arc::new(store), TableNames::default())),
         }
     }
 
