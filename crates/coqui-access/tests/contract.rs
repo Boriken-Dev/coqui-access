@@ -263,7 +263,8 @@ fn an_unreadable_account_says_so_and_a_read_one_writes_nothing() {
     assert!(!read.is_unreadable());
     let lost = AccountInfo::unreadable_at("bob");
     assert!(lost.is_unreadable());
-    assert_eq!((lost.name.as_str(), lost.id.as_str()), ("bob", ""));
+    // Its own id cannot be read, so a host that compares ids alone finds it by its key.
+    assert_eq!((lost.name.as_str(), lost.id.as_str()), ("bob", "bob"));
     let value = lost.to_value().unwrap();
     assert_eq!(AccountInfo::from_value(&value).unwrap(), lost);
     let map = Map::try_from(value).unwrap();

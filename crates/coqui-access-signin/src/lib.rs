@@ -46,8 +46,11 @@ use coqui_access::{
 };
 use coqui_net_acl::IpNet;
 
+mod enrolment;
 #[cfg(feature = "test-support")]
 pub mod vectors;
+
+pub use enrolment::{Enrolment, enrolment, unreadable};
 
 /// Bounds on a rule set, each a [`Limit`] the caller can change or lift ([`Limit::UNBOUNDED`]).
 ///

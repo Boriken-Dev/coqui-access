@@ -144,7 +144,8 @@ than required, `resident_key` other than required, `allow_subdomains`, `allow_an
 A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
 no longer given, say). The provider never answers "no such account" for it:
 
-- `accounts()` lists it under its key (the name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, no `credentials`.
+- `accounts()` lists it under its key (the name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` the same key,
+  no `credentials`.
   A host treats it as enrolled and refused. `waiting()` lists an unreadable registration by its name with no `seen_unix`.
 - A challenge for that name, `lookup` by `name` of it and by `id` finding nobody while the table holds one, beginning or
   confirming a registration, `disabled`, `groups`, `unlock`, `remove:<id>` and `label:<id>` for it are `GUATIAO_ERR_INTERNAL`
