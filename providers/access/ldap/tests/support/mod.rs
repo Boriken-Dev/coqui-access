@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,6 +48,8 @@ struct Shared {
     binds_seen: Mutex<Vec<String>>,
     counts: Counts,
     open: Mutex<Vec<TcpStream>>,
+    /// Counts the calls to `drop_connections`; a connection older than the count ends.
+    generation: AtomicUsize,
     stop: AtomicBool,
 }
 
@@ -67,6 +69,7 @@ impl Stub {
             binds_seen: Mutex::new(Vec::new()),
             counts: Counts::default(),
             open: Mutex::new(Vec::new()),
+            generation: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
         let serving = Arc::clone(&shared);
@@ -132,6 +135,9 @@ impl Stub {
 
     /// Closes every connection from the server's side, as a firewall or a restart would.
     pub fn drop_connections(&self) {
+        // Windows leaves a read blocked in another thread blocked after `shutdown`, so each
+        // serving thread polls this count and ends its own connection.
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
         for stream in self.shared.open.lock().unwrap().drain(..) {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -164,10 +170,17 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
     counts.accepted.fetch_add(1, Ordering::SeqCst);
     let live = counts.live.fetch_add(1, Ordering::SeqCst) + 1;
     counts.peak.fetch_max(live, Ordering::SeqCst);
+    let born = shared.generation.load(Ordering::SeqCst);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(25)));
     if let Ok(clone) = stream.try_clone() {
         shared.open.lock().unwrap().push(clone);
     }
-    while let Some(request) = read_request(&mut stream) {
+    let mut wire = Wire {
+        stream: &mut stream,
+        shared,
+        born,
+    };
+    while let Some(request) = read_request(&mut wire) {
         let behaviour = *shared.behaviour.lock().unwrap();
         match request.operation {
             0x60 => {
@@ -176,7 +189,7 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                 shared.binds_seen.lock().unwrap().push(dn);
                 if !matches!(behaviour, Behaviour::Silent) {
                     let code = if password == "wrong" { 49 } else { 0 };
-                    let _ = stream.write_all(&answer(&request.id, 0x61, code));
+                    let _ = wire.stream.write_all(&answer(&request.id, 0x61, code));
                 }
             }
             0x63 => {
@@ -184,9 +197,9 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                 if let Behaviour::Answers { delay } = behaviour {
                     thread::sleep(delay);
                     if let Some(name) = shared.account.lock().unwrap().clone() {
-                        let _ = stream.write_all(&entry(&request.id, &name));
+                        let _ = wire.stream.write_all(&entry(&request.id, &name));
                     }
-                    let _ = stream.write_all(&answer(&request.id, 0x65, 0));
+                    let _ = wire.stream.write_all(&answer(&request.id, 0x65, 0));
                 }
             }
             0x42 => break,
@@ -205,11 +218,46 @@ struct Request {
     content: Vec<u8>,
 }
 
+/// A connection being read, and what ends it.
+struct Wire<'a> {
+    stream: &'a mut TcpStream,
+    shared: &'a Shared,
+    born: usize,
+}
+
+impl Wire<'_> {
+    /// Fills `buffer`, polling for the end of the connection between waits; `None` when the peer
+    /// closed, the stand-in stopped or the connection was dropped.
+    fn exact(&mut self, buffer: &mut [u8]) -> Option<()> {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            if self.shared.stop.load(Ordering::SeqCst)
+                || self.shared.generation.load(Ordering::SeqCst) != self.born
+            {
+                return None;
+            }
+            match self.stream.read(&mut buffer[filled..]) {
+                Ok(0) => return None,
+                Ok(count) => filled += count,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return None,
+            }
+        }
+        Some(())
+    }
+}
+
 /// Reads one LDAPMessage; `None` when the peer closed or the message is not BER of the short
 /// forms the tests send.
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
+fn read_request(stream: &mut Wire) -> Option<Request> {
     let mut header = [0u8; 2];
-    stream.read_exact(&mut header).ok()?;
+    stream.exact(&mut header)?;
     if header[0] != 0x30 {
         return None;
     }
@@ -217,14 +265,14 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
         short if short < 0x80 => usize::from(short),
         long => {
             let mut bytes = vec![0u8; usize::from(long & 0x7f)];
-            stream.read_exact(&mut bytes).ok()?;
+            stream.exact(&mut bytes)?;
             bytes
                 .iter()
                 .fold(0usize, |all, byte| all << 8 | usize::from(*byte))
         }
     };
     let mut body = vec![0u8; length];
-    stream.read_exact(&mut body).ok()?;
+    stream.exact(&mut body)?;
     let (&integer, rest) = body.split_first()?;
     let (&id_length, rest) = rest.split_first()?;
     if integer != 0x02 || rest.len() <= usize::from(id_length) {
