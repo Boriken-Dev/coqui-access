@@ -998,7 +998,7 @@ impl Flow {
         self.table.remove_account(person).map_err(table_error)
     }
 
-    /// Removes expired or closed waiting sign-in records in one `Table::remove_where` write.
+    /// Removes expired waiting sign-in records in one `Table::remove_where` write.
     ///
     /// # Errors
     ///
@@ -1009,7 +1009,7 @@ impl Flow {
 
     fn sweep_at(&self, now: i64) -> Result<usize, FlowError> {
         self.table
-            .remove_where(&mut |record| !record_alive(record, now))
+            .remove_where(&mut |record| record_over(record, now))
             .map_err(table_error)
     }
 
@@ -1065,9 +1065,9 @@ impl Flow {
             .into_iter()
             .filter(|held| held.digest != new.digest)
         {
-            if !record_alive(&held, now) {
+            if record_over(&held, now) {
                 gone.push(held.digest);
-            } else {
+            } else if !held.closed {
                 live_count += 1;
                 if Some(held.digest.as_str()) != exclude_keep {
                     evictable.push((held.begun, held.digest));
@@ -1102,13 +1102,13 @@ fn valid_token(token: &str) -> bool {
 }
 
 fn record_alive(record: &WaitingRecord, now: i64) -> bool {
-    if record.closed {
-        return false;
-    }
-    if record.begun > now.saturating_add(CLOCK_SKEW_S) {
-        return false;
-    }
-    now < record.ends
+    !record.closed && !record_over(record, now)
+}
+
+/// Whether `record` may be swept: its time is up. A closed one inside its time is left for the
+/// request that closed it, which completes only if it is the one that removes it.
+fn record_over(record: &WaitingRecord, now: i64) -> bool {
+    record.begun > now.saturating_add(CLOCK_SKEW_S) || now >= record.ends
 }
 
 fn merge_step(steps: &mut Vec<Factor>, new_step: Factor) {
