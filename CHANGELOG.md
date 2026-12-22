@@ -202,6 +202,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   binary `objectSid` under `group_base`, kept per domain as the lookup cache keeps lookups, and followed through nested groups
   when `nested_groups` is on. A missing or unresolvable one adds nothing.
 
+- **`coqui_access_signin::Offered`, `Setup` and `Refusal`: what a sign-in page may show, and why a step was refused.**
+  `Offered::first(decision, usable)` and `Offered::next(offers, ends, now, usable)` give the methods once each in the
+  decision's order, leaving out what the host cannot do now, with `next`, `ends_in_s` (never negative), `setup` and
+  `certificate`; `Offered::setup(enrolment, may_enrol_first)` says whether a missing one-time code may be set up now or
+  by an administrator. `Refusal` is `failed`, `ended`, `not_offered`, `too_many_attempts`, `unavailable`,
+  `no_certificate`, `certificate_expired`, `certificate_not_enrolled` or `disabled` (`as_str`, `parse`, and the same text
+  as a guatiao value). The crate still depends on no format crate.
 - **`AccountPut` gains `reset` and `unlock`, and `AccountInfo` `reset` and `unlocked_unix`.** An administrator's reset and
   unlock now go through the accounts kind, so a host keeps no side files for them. The one-time code provider persists both
   under the table's lock: `unlock` clears the failure count and any delay and notes the time; `reset` takes the secret and

@@ -436,6 +436,33 @@ fn sign_out(
 }
 ```
 
+## What a sign-in page asks first
+
+The first request of a sign-in page asks what may be used now, and a page loaded again in the middle of
+a sign-in asks it again. `coqui_access_signin::Offered` is the answer, with its meaning the same for every
+host (each keeps its routes, status codes and wire format):
+
+- `Offered::first(&decision, usable)` for a sign-in that begins, `Offered::next(&offers, ends, now, usable)` for the
+  `Next::More` of a sign-in that waits. `methods` are the decision's, once each, in its order, without what `usable`
+  refuses (a passkey on a host that has none). `next` says a sign-in waits; `ends_in_s` is the seconds left, never
+  negative.
+- `setup(enrolment, may_enrol_first)`, while a one-time code is offered: `allowed` when the person has none and may set
+  one up now, `administrator` when they have none and may not, or an administrator took it away. A person who has one,
+  or whose state cannot be told, is told nothing.
+- `certificate(Some(false))` when the host can tell that the request carried none.
+
+```json
+{"methods":["totp"],"next":true,"ends_in_s":30,"setup":"allowed","certificate":true}
+```
+
+A refused step is one `Refusal` word: `failed`, `ended`, `not_offered`, `too_many_attempts`, `unavailable`,
+`no_certificate`, `certificate_expired`, `certificate_not_enrolled`, `disabled`.
+
+- **`failed` is one answer** for a wrong password, a wrong code, an unknown name and somebody else's credential, so
+  the answer never tells which name exists.
+- **`disabled` comes only after a right credential**, so it says nothing to someone who does not hold one.
+- `ended`: the waiting sign-in is gone; begin again. `unavailable`: try again, and keep the step.
+
 ## The rules provider
 
 `coqui_signin_rules` (the crate `coqui-access-signin`, a library, and `coqui-access-signin-plugin`,
