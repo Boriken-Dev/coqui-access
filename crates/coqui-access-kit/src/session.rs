@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use coqui_access::guatiao::{FromValue, Schema, ToValue};
@@ -17,6 +17,10 @@ use coqui_builder::Describe;
 
 use crate::secret;
 use crate::table::{Keyed, SourceError, Table, unix_now};
+use crate::ticket::{
+    CLOCK_SKEW_S, Clock, SWEEP_INTERVAL_S, add_secs, check_nonzero_limits, table_error_message,
+    turn,
+};
 
 /// How long a session lasts from sign-in by default, in seconds: 12 hours.
 pub const DEFAULT_LASTS_S: u64 = 43_200;
@@ -27,9 +31,6 @@ pub const DEFAULT_PER_PERSON: u32 = 20;
 /// Domain separation for session secret digests.
 const SECRET_DOMAIN: &str = "session";
 
-/// Tolerance for clock differences between hosts, in seconds.
-const CLOCK_SKEW_S: i64 = 60;
-
 /// Minimum seconds between touch retries after a failed or dropped touch, and minimum
 /// interval when `idle_s` is set.
 const MIN_TOUCH_INTERVAL_S: i64 = 60;
@@ -37,9 +38,6 @@ const MIN_TOUCH_INTERVAL_S: i64 = 60;
 /// Interval between touches when `idle_s` is `None`, in seconds (1 hour), so `seen` still
 /// updates for [`Sessions::list`].
 const LIST_TOUCH_INTERVAL_S: i64 = 3_600;
-
-/// Interval between automatic sweeps during [`Sessions::issue`], in seconds (1 hour).
-const SWEEP_INTERVAL_S: i64 = 3_600;
 
 /// Bounds on a [`Sessions`] store. As configuration each key is optional and takes the
 /// default named, or `none` for no bound.
@@ -302,15 +300,10 @@ impl fmt::Display for SessionError {
 impl core::error::Error for SessionError {}
 
 fn table_error(error: SourceError) -> SessionError {
-    match error {
-        SourceError::Unreadable => {
-            SessionError::Unavailable("the session record cannot be read".to_owned())
-        }
-        SourceError::Unavailable(reason) | SourceError::Invalid(reason) => {
-            SessionError::Unavailable(reason)
-        }
-        other => SessionError::Unavailable(other.to_string()),
-    }
+    SessionError::Unavailable(table_error_message(
+        error,
+        "the session record cannot be read",
+    ))
 }
 
 /// Which sessions of a person [`Sessions::end_all`] ends.
@@ -375,8 +368,6 @@ pub enum Checked {
     /// Never issued, ended or expired.
     Gone,
 }
-
-type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Debug, Clone)]
 struct SeenEntry {
@@ -529,17 +520,12 @@ impl Sessions {
                 "either lasts_s or idle_s must be set".to_owned(),
             ));
         }
-        for (name, none) in [
+        check_nonzero_limits(&[
             ("lasts_s", limits.lasts_s == Some(0)),
             ("idle_s", limits.idle_s == Some(0)),
             ("per_person", limits.per_person == Some(0)),
-        ] {
-            if none {
-                return Err(SessionError::Refused(format!(
-                    "{name} must be at least 1, or none for no limit"
-                )));
-            }
-        }
+        ])
+        .map_err(SessionError::Refused)?;
         Ok(Self {
             table,
             limits,
@@ -555,14 +541,6 @@ impl Sessions {
     pub fn clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
         self
-    }
-
-    fn turn(last: &AtomicI64, now: i64, every: i64) -> bool {
-        let was = last.load(Ordering::SeqCst);
-        (was == i64::MIN || now.saturating_sub(was) >= every)
-            && last
-                .compare_exchange(was, now, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
     }
 
     /// Issues a new session for `who`, returning `(token, session)` where `token` is given out
@@ -586,17 +564,14 @@ impl Sessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let now = (self.clock)();
-        if Self::turn(&self.last_sweep, now, SWEEP_INTERVAL_S) {
+        if turn(&self.last_sweep, now, SWEEP_INTERVAL_S) {
             let _ = self.sweep_at(now);
         }
         let id = secret::identifier().map_err(SessionError::Unavailable)?;
         let secret = secret::generate("").map_err(SessionError::Unavailable)?;
         let secret_hash = secret::hash(&secret, Some(SECRET_DOMAIN));
         let token = format!("{id}.{secret}");
-        let until = self
-            .limits
-            .lasts_s
-            .map(|lasts| now.saturating_add(i64::try_from(lasts).unwrap_or(i64::MAX)));
+        let until = self.limits.lasts_s.map(|lasts| add_secs(now, lasts));
         let record = SessionRecord {
             id: id.clone(),
             secret_hash,
@@ -740,10 +715,7 @@ impl Sessions {
     }
 
     fn ends_at(&self, until: Option<i64>, last_used: i64) -> Option<i64> {
-        let idle_end = self
-            .limits
-            .idle_s
-            .map(|idle| last_used.saturating_add(i64::try_from(idle).unwrap_or(i64::MAX)));
+        let idle_end = self.limits.idle_s.map(|idle| add_secs(last_used, idle));
         match (until, idle_end) {
             (Some(u), Some(i)) => Some(u.min(i)),
             (a, b) => a.or(b),

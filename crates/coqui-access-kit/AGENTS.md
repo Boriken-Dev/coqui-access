@@ -13,7 +13,7 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 
 MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
 `getrandom`, `hkdf`, `hmac`, `sha2`, `subtle` and `zeroize`. No feature adds a format crate: a caller supplies its own codec. No
-`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `session`, `cookie`, `file` (feature `file`); the main items of the first three, `seal` and `throttle` are re-exported at the root. Table errors are `SourceError`; codecs
+`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `flow`, `session`, `cookie`, `file` (feature `file`); the main items of the first three, `seal` and `throttle` are re-exported at the root. Table errors are `SourceError`; codecs
 answer `CodecError`; helpers elsewhere return plain `String`s. None contains file contents or
 secrets.
 
@@ -562,6 +562,91 @@ pub fn is_password_hash(stored: &str) -> bool;
 - `PasswordHasher::new` makes a dummy hash with the same costs; `verify(None, ..)` does the
   same work and answers `false`, so an unknown name costs what a wrong password does.
   `hash` rejects empty and over-long passwords; `verify_password` ignores them.
+
+## Waiting sign-ins (`coqui_access_kit::flow`)
+
+```rust
+pub const DEFAULT_LASTS_S: u64 = 300;
+pub const DEFAULT_TRIES: u32 = 5;
+pub const DEFAULT_PER_PERSON: u32 = 8;
+pub struct FlowLimits { pub lasts_s: u64, pub tries: u32, pub per_person: Option<u32> }
+    // Describe, Copy, PartialEq, Eq, non_exhaustive; DEFAULT and Default (300, 5, Some(8)); each key optional, `none` for per_person
+impl FlowLimits { pub const fn lasts_s(self, u64) -> Self; pub const fn tries(self, u32) -> Self;
+                  pub const fn per_person(self, Option<u32>) -> Self; }
+pub struct WaitingRecord;               // Keyed (digest key; account() Some(&signed_in.person)), ToValue, FromValue, Schema; Debug hides digest and note
+pub enum FlowError { Unavailable(String), Refused(String) }   // Error; From<OtherPerson>
+pub struct OtherPerson;                 // Error; refused by Trying::pass
+#[must_use] pub enum Found { Waits(Waiting), Gone }
+#[must_use] pub enum Tried { Held(Trying), Ended }
+pub struct Waiting;                     // Clone; Debug hides token, digest and note
+impl Waiting {
+    pub fn who(&self) -> &SignedIn; pub fn tries_left(&self) -> u32; pub fn ends(&self) -> i64;
+    pub fn note(&self) -> &Value; pub fn context(&self, person: Person, base: SignInContext) -> SignInContext;
+}
+pub struct Trying;                      // Debug hides token, digest and note
+impl Trying {
+    pub fn who(&self) -> &SignedIn; pub fn tries_left(&self) -> u32; pub fn ends(&self) -> i64;
+    pub fn note(&self) -> &Value;
+    pub fn pass(self, step: Factor, marks: Marks) -> Result<Stepped, OtherPerson>;
+}
+pub struct Stepped;                     // Debug hides token, digest and note
+impl Stepped {
+    pub fn who(&self) -> &SignedIn; pub fn note(self, note: Value) -> Self;
+    pub fn lasts_s(self, secs: u64) -> Self;
+    pub fn context(&self, person: Person, base: SignInContext) -> SignInContext;
+}
+#[must_use] pub enum Next {
+    Complete { who: SignedIn, note: Value },
+    More { token: String, offers: Vec<Offer>, ends: i64 },
+    Again(Stepped),
+    Refused,
+    Ended,
+}                                       // Debug hides token and note
+pub struct Flow;
+impl Flow {
+    pub fn new(table: Arc<dyn Table<WaitingRecord>>, limits: FlowLimits) -> Result<Self, FlowError>;
+    pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
+    pub fn first(&self, what: &str, who: SignedIn) -> Result<Stepped, FlowError>;
+    pub fn find(&self, what: &str, token: &str) -> Result<Found, FlowError>;
+    pub fn begin_try(&self, waiting: Waiting) -> Result<Tried, FlowError>;
+    pub fn not_judged(&self, trying: Trying) -> Result<(), FlowError>;
+    pub fn settle(&self, step: Stepped, decision: &SignInDecision) -> Result<Next, FlowError>;
+    pub fn keep(&self, step: Stepped) -> Result<String, FlowError>;
+    pub fn hand_over(&self, waiting: Waiting, what: &str, lasts_s: Option<u64>) -> Result<Option<String>, FlowError>;
+    pub fn copy(&self, waiting: &Waiting, what: &str, lasts_s: Option<u64>) -> Result<Option<String>, FlowError>;
+    pub fn end(&self, token: &str) -> Result<bool, FlowError>;
+    pub fn end_all(&self, person: &str) -> Result<usize, FlowError>;
+    pub fn sweep(&self) -> Result<usize, FlowError>;
+}
+pub use crate::session::{Marks, SignedIn};
+```
+
+- `Flow::new` returns `Refused` when `lasts_s`, `tries` or `per_person` is `0`. `what` must be
+  1 to 256 bytes with no NUL (`Refused` from `first`, `hand_over` and `copy`; `Gone` from
+  `find`). `first` refuses a `SignedIn::person` holding NUL, empty `steps`, or steps naming
+  nobody or different people; nothing is stored until `settle` (`More`) or `keep`.
+- Tokens are 256 random bits given to the caller once; the table holds only `secret::hash`
+  under domain `"flow"` as the key. `Debug` of every type hides the token, digest and note.
+- `find` never writes; table read errors (`Unavailable`, `Invalid`, `Unreadable`) return
+  `FlowError::Unavailable` (never `Gone`). Records begun more than 60 s ahead of the clock
+  are `Gone`.
+- `begin_try` counts one try in one `update_one` before any authenticator is asked; a dropped
+  `Trying` stays counted, `not_judged` gives one back, and the `tries`th try completes while
+  the next is `Ended`. Limits may change on a new `Flow` over the same table: `ends` stays in
+  the record and `tries` is judged by the `Flow` counting them.
+- `Trying::pass` refuses a step naming nobody or another person (`OtherPerson`). `settle` and
+  `keep` merge onto the current record: same `(method, provider)` replaces in place, another
+  stands beside; `Marks` fields override when `Some`, except `Marks::certificate` stays once a
+  certificate step passed unless another certificate step sets it; `note` stays until replaced.
+- When `settle` finds unseen steps from a concurrent request, it answers `Next::Again(step)`
+  with all steps (even when the stale decision was a refusal); a complete decision stays
+  `Complete` with every step and the record's note at removal.
+- `copy` leaves the first waiting sign-in intact and never evicts it at `per_person`;
+  `hand_over` ends the first for one caller only. Both preserve steps, marks, note and
+  `tries_used`, and take `lasts_s` (or the default) from now.
+- `settle` and `keep` store before trimming `per_person`, ignore trim failures, and run
+  `sweep` at most once an hour. `end_all` removes all records of `person` (unreadable rows
+  included on row-tracked tables).
 
 ## Sessions (`coqui_access_kit::session`)
 

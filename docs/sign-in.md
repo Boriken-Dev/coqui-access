@@ -95,6 +95,236 @@ sees the context, not the attempts.
 The answer to the page is `{"methods": [...]}`, and `{"step": "next", "methods": [...]}` while a
 sign-in is pending.
 
+## Between the steps of a sign-in
+
+When the first factor passes and the sign-in policy offers more steps, `coqui_access_kit::flow::Flow`
+holds the waiting sign-in in a `Table<WaitingRecord>` under the token's digest (domain `"flow"`),
+and a browser carries the token in a `SessionCookie::new("__Host-app-pending")` cookie (with
+`own_page` on each step). When the policy is satisfied, `Next::Complete { who, .. }` hands
+`who` directly to `Sessions::issue`.
+
+> **Ask the throttle before counting a try on the sign-in.** A request held off by
+> `Throttle::begin_step` is checked by nobody and must not consume a try of the waiting sign-in.
+> If `begin_try` then finds the sign-in ended, give the throttle attempt back (`not_judged`). If
+> the authenticator fails to answer, give both back with `not_judged` and tell the caller to
+> try again.
+
+> **A directory or policy that cannot answer is "try again", never "start again".** Keep the
+> sign-in waiting; a dropped `Stepped` leaves the try counted without ending the sign-in.
+
+```rust
+use std::time::Duration;
+
+use coqui_access::{
+    Attempt, Authenticator, Directory, Factor, Lookup, Offer, Person, SignInContext, SignInPolicy,
+    Verdict, methods, purposes,
+};
+use coqui_access_kit::Throttle;
+use coqui_access_kit::cookie::{SessionCookie, own_page};
+use coqui_access_kit::flow::{
+    Flow, FlowError, FlowLimits, Found, Marks, Next, OtherPerson, SignedIn, Tried,
+};
+use coqui_access_kit::session::{SessionError, SessionLimits, Sessions};
+
+struct Gate<'a> {
+    flow: &'a Flow,
+    sessions: &'a Sessions,
+    throttle: &'a Throttle,
+    session_cookie: &'a SessionCookie,
+    pending_cookie: &'a SessionCookie,
+    directory: &'a dyn Directory,
+    policy: &'a dyn SignInPolicy,
+    authenticator: &'a dyn Authenticator,
+    provider_id: &'a str,
+}
+
+enum StepOutcome {
+    SignedIn(String),
+    Next {
+        pending_cookie: String,
+        methods: Vec<Offer>,
+        ends: i64,
+    },
+    Refused,
+    StartAgain,
+    TryAgain,
+}
+
+enum StepError {
+    Flow(FlowError),
+    Session(SessionError),
+}
+
+impl From<FlowError> for StepError {
+    fn from(error: FlowError) -> Self {
+        Self::Flow(error)
+    }
+}
+
+impl From<OtherPerson> for StepError {
+    fn from(error: OtherPerson) -> Self {
+        Self::Flow(error.into())
+    }
+}
+
+impl From<SessionError> for StepError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+fn first_step(
+    gate: &Gate<'_>,
+    person: Person,
+    factor: Factor,
+    marks: Marks,
+    base: SignInContext,
+) -> Result<StepOutcome, StepError> {
+    let signed_in = SignedIn::new(&person.id, vec![factor])
+        .name(&person.name)
+        .marks(marks);
+    let step = gate.flow.first("sign_in", signed_in)?;
+    let Ok(decision) = gate.policy.decide(step.context(person, base)) else {
+        return Ok(StepOutcome::TryAgain);
+    };
+    match gate.flow.settle(step, &decision)? {
+        Next::Complete { who, note: _ } => {
+            let (token, _session) = gate.sessions.issue(who)?;
+            let lasts = Duration::from_secs(SessionLimits::DEFAULT.lasts_s.unwrap_or(0));
+            Ok(StepOutcome::SignedIn(
+                gate.session_cookie.set(&token, lasts),
+            ))
+        }
+        Next::More {
+            token,
+            offers,
+            ends,
+        } => {
+            let lasts = Duration::from_secs(FlowLimits::DEFAULT.lasts_s);
+            Ok(StepOutcome::Next {
+                pending_cookie: gate.pending_cookie.set(&token, lasts),
+                methods: offers,
+                ends,
+            })
+        }
+        Next::Refused | Next::Ended | Next::Again(_) => Ok(StepOutcome::Refused),
+    }
+}
+
+fn later_step(
+    gate: &Gate<'_>,
+    headers: &[(&str, &[u8])],
+    code: &str,
+    base: SignInContext,
+) -> Result<StepOutcome, StepError> {
+    if !own_page(headers, &["https://portal.example"]) {
+        return Ok(StepOutcome::Refused);
+    }
+    let Some(token) = gate.pending_cookie.read(headers) else {
+        return Ok(StepOutcome::StartAgain);
+    };
+    let Found::Waits(waiting) = gate.flow.find("sign_in", token)? else {
+        return Ok(StepOutcome::StartAgain);
+    };
+    let Ok(found) = gate.directory.lookup(Lookup {
+        by: "id".to_owned(),
+        value: waiting.who().person.clone(),
+        ..Lookup::default()
+    }) else {
+        return Ok(StepOutcome::TryAgain);
+    };
+    let Some(person) = found else {
+        return Ok(StepOutcome::StartAgain);
+    };
+    let base = SignInContext {
+        purpose: purposes::SIGN_IN.to_owned(),
+        ..base
+    };
+    let Ok(decision) = gate
+        .policy
+        .decide(waiting.context(person.clone(), base.clone()))
+    else {
+        return Ok(StepOutcome::TryAgain);
+    };
+    if !decision
+        .methods
+        .iter()
+        .any(|offer| offer.method == methods::TOTP)
+    {
+        return Ok(StepOutcome::Refused);
+    }
+    let Ok(attempt) = gate.throttle.begin_step(&person.id) else {
+        return Ok(StepOutcome::TryAgain);
+    };
+    let trying = match gate.flow.begin_try(waiting) {
+        Ok(Tried::Held(trying)) => trying,
+        Ok(Tried::Ended) => {
+            gate.throttle.not_judged(attempt);
+            return Ok(StepOutcome::StartAgain);
+        }
+        Err(error) => {
+            gate.throttle.not_judged(attempt);
+            return Err(error.into());
+        }
+    };
+    let verdict = gate.authenticator.authenticate(Attempt {
+        name: Some(person.id.clone()),
+        secret: Some(code.to_owned()),
+        method: Some(methods::TOTP.to_owned()),
+        ..Attempt::default()
+    });
+    let factor = match verdict {
+        Err(_) => {
+            gate.throttle.not_judged(attempt);
+            gate.flow.not_judged(trying)?;
+            return Ok(StepOutcome::TryAgain);
+        }
+        // Right, and for this person: a code of somebody else's is a wrong one.
+        Ok(Verdict::Valid(named)) if named.by == "id" && named.value == person.id => {
+            gate.throttle.succeeded(attempt);
+            Factor {
+                method: methods::TOTP.to_owned(),
+                provider: Some(gate.provider_id.to_owned()),
+                person: Some(named.value),
+            }
+        }
+        Ok(_) => return Ok(StepOutcome::Refused),
+    };
+    let mut step = trying.pass(factor, Marks::default())?;
+    loop {
+        let Ok(decision) = gate
+            .policy
+            .decide(step.context(person.clone(), base.clone()))
+        else {
+            return Ok(StepOutcome::TryAgain);
+        };
+        match gate.flow.settle(step, &decision)? {
+            Next::Complete { who, note: _ } => {
+                let (session_token, _session) = gate.sessions.issue(who)?;
+                let lasts = Duration::from_secs(SessionLimits::DEFAULT.lasts_s.unwrap_or(0));
+                return Ok(StepOutcome::SignedIn(
+                    gate.session_cookie.set(&session_token, lasts),
+                ));
+            }
+            Next::More {
+                token,
+                offers,
+                ends,
+            } => {
+                let lasts = Duration::from_secs(FlowLimits::DEFAULT.lasts_s);
+                return Ok(StepOutcome::Next {
+                    pending_cookie: gate.pending_cookie.set(&token, lasts),
+                    methods: offers,
+                    ends,
+                });
+            }
+            Next::Again(merged) => step = merged,
+            Next::Refused | Next::Ended => return Ok(StepOutcome::StartAgain),
+        }
+    }
+}
+```
+
 ## After a sign-in: sessions
 
 Once `decide` returns `complete: true`, the consumer records the standing session with
