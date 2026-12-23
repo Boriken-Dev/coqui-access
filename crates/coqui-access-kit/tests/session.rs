@@ -1013,7 +1013,102 @@ mod db {
         }
     }
 
+    /// The marks as a record kept them before `certificate_pinned` was.
+    #[derive(Debug, Clone, ToValue, FromValue)]
+    #[map(crate = ::coqui_access::guatiao)]
+    struct EarlierMarks {
+        password_at: Option<i64>,
+        certificate: Option<String>,
+        passkey: Option<String>,
+        code_made: Option<i64>,
+        origin: Option<String>,
+    }
+
+    /// A sign-in as a record kept it before `certificate_pinned` was.
+    #[derive(Debug, Clone, ToValue, FromValue)]
+    #[map(crate = ::coqui_access::guatiao)]
+    struct EarlierSignedIn {
+        person: String,
+        steps: Vec<Factor>,
+        marks: EarlierMarks,
+    }
+
+    /// A session as a record kept it before `order` and `certificate_pinned` were.
+    #[derive(Debug, Clone, ToValue, FromValue)]
+    #[map(crate = ::coqui_access::guatiao)]
+    struct EarlierSession {
+        id: String,
+        secret_hash: String,
+        signed_in: EarlierSignedIn,
+        issued: i64,
+        seen: i64,
+        until: Option<i64>,
+    }
+
+    impl Keyed for EarlierSession {
+        fn key(&self) -> Cow<'_, str> {
+            Cow::Borrowed(&self.id)
+        }
+
+        fn account(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(&self.signed_in.person))
+        }
+    }
+
     session_tests!([] DbFactory::sqlite("session_test", "sessions.db", "test:sessions"));
+
+    #[test]
+    fn a_session_written_before_the_new_marks_reads_back_with_them_unsaid() {
+        let db = DbFactory::sqlite("session_test", "sessions.db", "test:sessions");
+        let earlier = db.tables.table::<EarlierSession>(KIND);
+        for (id, issued) in [("earlier-1", START), ("earlier-2", START)] {
+            earlier
+                .put(EarlierSession {
+                    id: id.to_owned(),
+                    secret_hash: secret::hash("not-a-token", Some("session")),
+                    signed_in: EarlierSignedIn {
+                        person: "ana".to_owned(),
+                        steps: vec![factor(methods::CERTIFICATE)],
+                        marks: EarlierMarks {
+                            password_at: None,
+                            certificate: Some("sha256:cert1".to_owned()),
+                            passkey: None,
+                            code_made: None,
+                            origin: None,
+                        },
+                    },
+                    issued,
+                    seen: issued,
+                    until: Some(START + 3_600),
+                })
+                .unwrap();
+        }
+        let now = Arc::new(AtomicI64::new(START));
+        let sessions = with_clock(
+            Arc::new(db.tables.table::<SessionRecord>(KIND)),
+            SessionLimits::default().per_person(Some(2)),
+            &now,
+        );
+        let Checked::Stands(standing) = sessions.standing("earlier-1").unwrap() else {
+            panic!("a session written before stands");
+        };
+        assert_eq!(
+            standing.marks().certificate.as_deref(),
+            Some("sha256:cert1")
+        );
+        assert_eq!(standing.marks().certificate_pinned, None);
+
+        // One issued in the same second as the two written before passes the bound: one of
+        // those goes, never the new one.
+        let (token, _) = sessions
+            .issue(signed_in("ana", &[methods::PASSWORD]))
+            .unwrap();
+        assert!(matches!(
+            sessions.check(&token).unwrap(),
+            Checked::Stands(_)
+        ));
+        assert_eq!(sessions.list("ana").unwrap().len(), 2);
+    }
 
     #[test]
     fn unreadable_session_and_remove_account_on_sqlite() {

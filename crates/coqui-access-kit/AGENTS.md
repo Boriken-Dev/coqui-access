@@ -657,14 +657,17 @@ pub use crate::session::{Marks, SignedIn};
 - `Trying::pass` refuses a step naming nobody or another person (`OtherPerson`). `settle` and
   `keep` merge onto the current record: same `(method, provider)` replaces in place, another
   stands beside; `Marks` fields override when `Some`, except `Marks::certificate` stays once a
-  certificate step passed unless another certificate step sets it; `note` stays until replaced.
+  certificate step passed unless another certificate step sets it, and `certificate_pinned` goes
+  with the certificate it was said of (taken, `Some` or `None`, whenever that certificate is);
+  `note` stays until replaced.
 - When `settle` finds unseen steps from a concurrent request, it answers `Next::Again(step)`
   with all steps (even when the stale decision was a refusal); a complete decision stays
   `Complete` with every step and the record's note at removal.
 - `copy` leaves the first waiting sign-in intact and never evicts it at `per_person`;
   `hand_over` ends the first for one caller only. Both preserve steps, marks, note and
   `tries_used`, and take `lasts_s` (or the default) from now.
-- `settle` and `keep` store before trimming `per_person`, ignore trim failures, and run
+- `settle` and `keep` store before trimming `per_person` (the first begun goes first, also of
+  several begun in one second), ignore trim failures, and run
   `sweep` at most once an hour. `end_all` removes all records of `person` (unreadable rows
   included on row-tracked tables).
 
@@ -677,8 +680,8 @@ pub struct SessionLimits { pub lasts_s: Option<u64>, pub idle_s: Option<u64>, pu
     // Describe, Copy, PartialEq, Eq, non_exhaustive; DEFAULT and Default (43 200, None, 20); each key optional, `none` for no bound
 impl SessionLimits { pub const fn lasts_s(self, Option<u64>) -> Self; pub const fn idle_s(self, Option<u64>) -> Self;
                      pub const fn per_person(self, Option<u32>) -> Self; }
-pub struct Marks { pub password_at: Option<i64>, pub certificate: Option<String>, pub passkey: Option<String>,
-                   pub code_made: Option<i64>, pub origin: Option<String> }   // Default, ToValue, FromValue, Schema, non_exhaustive; builders
+pub struct Marks { pub password_at: Option<i64>, pub certificate: Option<String>, pub certificate_pinned: Option<bool>,
+                   pub passkey: Option<String>, pub code_made: Option<i64>, pub origin: Option<String> }   // Default, ToValue, FromValue, Schema, non_exhaustive; builders
 pub struct SignedIn { pub person: String, pub name: String, pub steps: Vec<Factor>, pub marks: Marks, pub program: bool }
     // ToValue, FromValue, Schema, non_exhaustive; SignedIn::new(person, steps), .name(..), .marks(..), .program(bool)
 pub struct Session { pub id: String, pub signed_in: SignedIn, pub issued: i64, pub seen: i64, pub until: Option<i64> }
@@ -731,7 +734,8 @@ impl Sessions {
   restart—ends it at `idle_s`.
 - `issue` stores the new session first, then removes expired sessions of `person` and evicts
   the oldest unused live sessions of the same `program` kind past `per_person` (programs and
-  pages counted apart). What cannot be removed then does not fail the sign-in and goes at the
+  pages counted apart; of those last used in one second the first issued goes first, a record
+  written before the order stamp was before any that has one). What cannot be removed then does not fail the sign-in and goes at the
   next one. `issue` also calls `sweep` at most once an hour in the process and
   ignores a sweep failure. `sweep` removes expired records (judged with the process's latest
   use) in one `Table::remove_where` write, forgets them in memory, and forgets in-memory
@@ -739,6 +743,11 @@ impl Sessions {
 - Records whose `issued` or `seen` is more than 60 s ahead of the clock are `Gone`;
   `password_within` is `false` for a future `password_at`. `Which` matches the recorded
   `steps` (`Certificate { keep }` and `Passkey(Some)` narrow by `marks`).
+- `Marks::certificate_pinned` is what the host found at sign-in: `Some(true)` when the certificate
+  step was accepted by a pin of that very fingerprint, `Some(false)` when by a pin of its key or a
+  certificate authority, `None` when not said (every record written before the mark). Only a
+  `Some(true)` session can be checked again by its fingerprint alone. A record written before
+  `certificate_pinned` or the order stamp reads back as it was, with them absent; no table changes.
 
 ## Session cookies and origin checks (`coqui_access_kit::cookie`)
 
