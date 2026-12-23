@@ -428,6 +428,34 @@ fn per_person_eviction_programs_apart_off_and_concurrent(
     assert_eq!(bounded.list("crowd").unwrap().len(), 3);
 }
 
+fn per_person_eviction_in_one_second_ends_the_first_issued(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
+    let now = Arc::new(AtomicI64::new(START));
+    let sessions = with_clock(
+        factory.fresh(),
+        SessionLimits::default().per_person(Some(3)),
+        &now,
+    );
+    let tokens: Vec<String> = (0..8)
+        .map(|_| {
+            sessions
+                .issue(signed_in("ana", &[methods::PASSWORD]))
+                .unwrap()
+                .0
+        })
+        .collect();
+    let standing: Vec<bool> = tokens
+        .iter()
+        .map(|token| matches!(sessions.check(token).unwrap(), Checked::Stands(_)))
+        .collect();
+    assert_eq!(
+        standing,
+        [false, false, false, false, false, true, true, true],
+        "the three issued last stand"
+    );
+}
+
 fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
     let now = Arc::new(AtomicI64::new(START));
     let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
@@ -929,6 +957,7 @@ macro_rules! session_tests {
             is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives,
             host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle,
             per_person_eviction_programs_apart_off_and_concurrent,
+            per_person_eviction_in_one_second_ends_the_first_issued,
             every_which_and_end_id,
             future_times_and_password_within,
             unavailable_table_is_never_gone_and_person_is_any_text_without_nul,

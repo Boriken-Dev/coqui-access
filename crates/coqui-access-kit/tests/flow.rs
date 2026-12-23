@@ -1822,6 +1822,40 @@ fn per_person_eviction_and_trim_failure(factory: &dyn StoreFactory<WaitingRecord
     }
 }
 
+fn per_person_eviction_in_one_second_ends_the_first_issued(
+    factory: &dyn StoreFactory<WaitingRecord>,
+) {
+    let now = Arc::new(AtomicI64::new(START));
+    let flow = with_clock(
+        factory.fresh(),
+        FlowLimits::default().per_person(Some(3)),
+        &now,
+    );
+    let tokens: Vec<String> = (0..8)
+        .map(|_| {
+            let step = flow
+                .first(
+                    "sign_in",
+                    SignedIn::new(
+                        "ana",
+                        vec![factor(methods::PASSWORD, Some("local"), Some("id-ana"))],
+                    ),
+                )
+                .unwrap();
+            flow.keep(step).unwrap()
+        })
+        .collect();
+    let waiting: Vec<bool> = tokens
+        .iter()
+        .map(|token| matches!(flow.find("sign_in", token).unwrap(), Found::Waits(_)))
+        .collect();
+    assert_eq!(
+        waiting,
+        [false, false, false, false, false, true, true, true],
+        "the three begun last wait"
+    );
+}
+
 fn future_begun_clock_skew(factory: &dyn StoreFactory<WaitingRecord>) {
     let now = Arc::new(AtomicI64::new(START + 60));
     let flow = with_clock(factory.fresh(), FlowLimits::default(), &now);
@@ -1978,6 +2012,7 @@ macro_rules! flow_tests {
             same_method_by_same_provider_replaces_by_other_stands_beside,
             keep_with_complete_and_collect_once,
             per_person_eviction_and_trim_failure,
+            per_person_eviction_in_one_second_ends_the_first_issued,
             future_begun_clock_skew,
             end_all_and_sweep_and_hourly_sweep,
         }
