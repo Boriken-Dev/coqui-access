@@ -8,7 +8,8 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 | Feature | Adds | Default |
 | --- | --- | --- |
 | `file` | module `file`: `FileTable`, `Codec`, `Source`, private writes; `serde` and `guatiao-serde` with no format feature | no |
-| `db` | module `db`: `AccessTables`, `DbTable`, `TableNames`, `Removed`; `coqui-db` with `records` and `databases` (SQLite, bundled, and PostgreSQL) | no |
+| `db` | module `db`: `AccessTables`, `DbTable`, `TableNames`, `Removed`; `coqui-db` with `records`, `sqlite` (bundled) and `postgres` | no |
+| `db-sqlite` | the same module over SQLite alone: `coqui-db` with `records` and `sqlite`, no PostgreSQL client and none of its TLS crates; `db` includes it | no |
 | `cache` | module `cache`: `Cached`, `CacheOptions`, `CacheSetting`; `moka` (`sync` only) | no |
 
 MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
@@ -413,7 +414,7 @@ pub fn unix_now() -> i64;                                    // whole seconds si
   means "could not find out", never "no") and with `writing` where it puts, removes or opens
   a table from configuration.
 
-## Records in a database (`coqui_access_kit::db`, feature `db`)
+## Records in a database (`coqui_access_kit::db`, feature `db` or `db-sqlite`)
 
 ```rust
 pub struct TableNames { pub records: String, pub revisions: String }   // non_exhaustive; Default "access_records", "access_revisions"; new(records, revisions)

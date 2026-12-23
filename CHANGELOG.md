@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `Some(true)`. `flow`'s merge keeps it with the certificate it was said of: whoever's certificate stays, its mark stays, and
   a certificate step that replaces the certificate replaces both. Records written before it read back with it `None`;
   records are guatiao values in one column, so no table or schema version changes.
+- **`coqui-access-kit` feature `db-sqlite`.** `AccessTables` and `DbTable` over SQLite alone: coqui-db with `records` and
+  `sqlite`, without the PostgreSQL client and its TLS crates. `db` is `db-sqlite` with PostgreSQL and works as before.
 
 - **Account ownership (`owner`, `only`, `claim`, `owned_only`) across kinds, kit, and providers.**
   `coqui_access` adds `owner` (`Option<String>`) to `Lookup`, `Person`, `AccountInfo`, and

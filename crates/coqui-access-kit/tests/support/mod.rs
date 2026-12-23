@@ -151,7 +151,7 @@ impl<R: Keyed + Clone + Send + 'static> Table<R> for CountingTable<R> {
     }
 }
 
-#[cfg(feature = "db")]
+#[cfg(feature = "db-sqlite")]
 pub mod db {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,5 +1,5 @@
 //! Tests for `coqui_access_kit::flow`, run identically over `MemoryTable` and (with feature
-//! `db`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run with
+//! `db` or `db-sqlite`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run with
 //! `--ignored` and `COQUI_ACCESS_TEST_POSTGRES_URL` naming a server whose user may make schemas.
 
 mod support;
@@ -2137,7 +2137,7 @@ mod memory {
     flow_tests!([] super::MemoryFactory);
 }
 
-#[cfg(feature = "db")]
+#[cfg(feature = "db-sqlite")]
 mod db {
     use std::borrow::Cow;
 

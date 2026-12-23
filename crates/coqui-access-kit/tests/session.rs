@@ -1,5 +1,5 @@
 //! Tests for `coqui_access_kit::session`, run identically over `MemoryTable` and (with
-//! feature `db`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run
+//! feature `db` or `db-sqlite`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run
 //! with `--ignored` and `COQUI_ACCESS_TEST_POSTGRES_URL` naming a server whose user may make schemas.
 
 mod support;
@@ -984,7 +984,7 @@ mod memory {
     session_tests!([] super::MemoryFactory);
 }
 
-#[cfg(feature = "db")]
+#[cfg(feature = "db-sqlite")]
 mod db {
     use std::borrow::Cow;
 
