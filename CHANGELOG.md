@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `NotEnrolled` or `CannotTell` for the account stored under a key, so an account its provider cannot read is never taken for
   none, which would let a password alone be enough. `unreadable` lists such accounts for an administrator, and
   `AccountInfo::unreadable_at` gives the account's key as its `id` too.
+- **`Refused::clears_in` and `Throttle::clear_account(name)`.** A refusal says how long until its limit lets a try through again,
+  for a `Retry-After`. `clear_account` is an administrator's unlock of an account: its failures from everywhere, at any one address
+  and on its known devices are forgotten, while what an address failed in all stays counted. `clear_person` now answers a `Result`
+  too, so an unlock a shared table did not take is not mistaken for one.
 - **`Throttle::keyed(key)`: names kept as keyed digests.** HMAC-SHA256 through `secret::mac` under a key of at least 32 bytes
   (`SealError::WeakKey` under it). Without it a name is kept as its plain SHA-256, and whoever steals a shared table can guess a
   password typed as a name from it; every process sharing a table needs the same key. `Devices` compares the account a mark is
