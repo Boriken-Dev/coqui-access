@@ -1,5 +1,5 @@
 //! Tests for `coqui_access_kit::flow`, run identically over `MemoryTable` and (with feature
-//! `db`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run with
+//! `db` or `db-sqlite`) `DbTable` on SQLite, and on PostgreSQL in the tests named `postgres`, which run with
 //! `--ignored` and `COQUI_ACCESS_TEST_POSTGRES_URL` naming a server whose user may make schemas.
 
 mod support;
@@ -1483,6 +1483,109 @@ fn marks_merge_and_certificate_mark_rule(factory: &dyn StoreFactory<WaitingRecor
     assert_eq!(who.marks.origin.as_deref(), Some("o2"));
 }
 
+/// Passes one later step on the waiting sign-in `token` and settles it with `decision`.
+fn pass_one(
+    flow: &Flow,
+    token: &str,
+    step: Factor,
+    marks: Marks,
+    decision: &SignInDecision,
+) -> Next {
+    let Found::Waits(w) = flow.find("sign_in", token).unwrap() else {
+        panic!("the sign-in waits");
+    };
+    let Tried::Held(t) = flow.begin_try(w).unwrap() else {
+        panic!("a try is held");
+    };
+    flow.settle(t.pass(step, marks).unwrap(), decision).unwrap()
+}
+
+fn certificate_pinned_goes_with_its_certificate(factory: &dyn StoreFactory<WaitingRecord>) {
+    let now = Arc::new(AtomicI64::new(START));
+    let flow = with_clock(factory.fresh(), FlowLimits::default(), &now);
+    let cert = |provider| factor(methods::CERTIFICATE, Some(provider), Some("id-ana"));
+    let password = || factor(methods::PASSWORD, Some("local"), Some("id-ana"));
+
+    // A certificate step pinned by its fingerprint keeps its mark through a password step whose
+    // request carried another certificate, said not pinned.
+    let s1 = flow
+        .first(
+            "sign_in",
+            SignedIn::new("ana", vec![cert("mtls")]).marks(
+                Marks::default()
+                    .certificate("sha256:cert1")
+                    .certificate_pinned(true),
+            ),
+        )
+        .unwrap();
+    let Next::More { token, .. } = flow
+        .settle(s1, &more_decision(vec![offer(methods::PASSWORD, &[])]))
+        .unwrap()
+    else {
+        panic!();
+    };
+    let Next::Complete { who, .. } = pass_one(
+        &flow,
+        &token,
+        password(),
+        Marks::default()
+            .certificate("sha256:carried")
+            .certificate_pinned(false),
+        &complete_decision(),
+    ) else {
+        panic!();
+    };
+    assert_eq!(who.marks.certificate.as_deref(), Some("sha256:cert1"));
+    assert_eq!(who.marks.certificate_pinned, Some(true));
+
+    // A password first, its request's certificate said pinned; the certificate step's own
+    // certificate replaces it and its mark with it, and a later certificate step that says
+    // nothing of how it was accepted leaves the mark unsaid.
+    let s1 = flow
+        .first(
+            "sign_in",
+            SignedIn::new("ana", vec![password()]).marks(
+                Marks::default()
+                    .certificate("sha256:carried")
+                    .certificate_pinned(true),
+            ),
+        )
+        .unwrap();
+    let Next::More { token, .. } = flow
+        .settle(s1, &more_decision(vec![offer(methods::CERTIFICATE, &[])]))
+        .unwrap()
+    else {
+        panic!();
+    };
+    let Next::More { .. } = pass_one(
+        &flow,
+        &token,
+        cert("mtls"),
+        Marks::default()
+            .certificate("sha256:cert2")
+            .certificate_pinned(false),
+        &more_decision(vec![offer(methods::TOTP, &[])]),
+    ) else {
+        panic!();
+    };
+    let Found::Waits(w) = flow.find("sign_in", &token).unwrap() else {
+        panic!();
+    };
+    assert_eq!(w.who().marks.certificate.as_deref(), Some("sha256:cert2"));
+    assert_eq!(w.who().marks.certificate_pinned, Some(false));
+    let Next::Complete { who, .. } = pass_one(
+        &flow,
+        &token,
+        cert("mtls2"),
+        Marks::default().certificate("sha256:cert3"),
+        &complete_decision(),
+    ) else {
+        panic!();
+    };
+    assert_eq!(who.marks.certificate.as_deref(), Some("sha256:cert3"));
+    assert_eq!(who.marks.certificate_pinned, None);
+}
+
 fn note_kept_and_returned_on_complete(factory: &dyn StoreFactory<WaitingRecord>) {
     let now = Arc::new(AtomicI64::new(START));
     let flow = with_clock(factory.fresh(), FlowLimits::default(), &now);
@@ -1822,6 +1925,40 @@ fn per_person_eviction_and_trim_failure(factory: &dyn StoreFactory<WaitingRecord
     }
 }
 
+fn per_person_eviction_in_one_second_ends_the_first_issued(
+    factory: &dyn StoreFactory<WaitingRecord>,
+) {
+    let now = Arc::new(AtomicI64::new(START));
+    let flow = with_clock(
+        factory.fresh(),
+        FlowLimits::default().per_person(Some(3)),
+        &now,
+    );
+    let tokens: Vec<String> = (0..8)
+        .map(|_| {
+            let step = flow
+                .first(
+                    "sign_in",
+                    SignedIn::new(
+                        "ana",
+                        vec![factor(methods::PASSWORD, Some("local"), Some("id-ana"))],
+                    ),
+                )
+                .unwrap();
+            flow.keep(step).unwrap()
+        })
+        .collect();
+    let waiting: Vec<bool> = tokens
+        .iter()
+        .map(|token| matches!(flow.find("sign_in", token).unwrap(), Found::Waits(_)))
+        .collect();
+    assert_eq!(
+        waiting,
+        [false, false, false, false, false, true, true, true],
+        "the three begun last wait"
+    );
+}
+
 fn future_begun_clock_skew(factory: &dyn StoreFactory<WaitingRecord>) {
     let now = Arc::new(AtomicI64::new(START + 60));
     let flow = with_clock(factory.fresh(), FlowLimits::default(), &now);
@@ -1974,10 +2111,12 @@ macro_rules! flow_tests {
             a_sign_in_won_is_not_swept_or_trimmed_from_under_its_winner,
             copy_and_hand_over_rules,
             marks_merge_and_certificate_mark_rule,
+            certificate_pinned_goes_with_its_certificate,
             note_kept_and_returned_on_complete,
             same_method_by_same_provider_replaces_by_other_stands_beside,
             keep_with_complete_and_collect_once,
             per_person_eviction_and_trim_failure,
+            per_person_eviction_in_one_second_ends_the_first_issued,
             future_begun_clock_skew,
             end_all_and_sweep_and_hourly_sweep,
         }
@@ -1998,7 +2137,7 @@ mod memory {
     flow_tests!([] super::MemoryFactory);
 }
 
-#[cfg(feature = "db")]
+#[cfg(feature = "db-sqlite")]
 mod db {
     use std::borrow::Cow;
 

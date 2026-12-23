@@ -15,7 +15,7 @@ aes-gcm.workspace = true
 argon2.workspace = true
 coqui-access.workspace = true
 coqui-builder.workspace = true
-coqui-db = { workspace = true, optional = true, features = ["records", "databases"] }
+coqui-db = { workspace = true, optional = true, features = ["records"] }
 data-encoding.workspace = true
 getrandom.workspace = true
 hkdf.workspace = true
@@ -38,7 +38,10 @@ default = []
 file = ["dep:guatiao-serde", "dep:serde"]
 # Every kind's records in one database, through coqui-db's records, on SQLite or PostgreSQL as the
 # location says: `AccessTables`, `DbTable`.
-db = ["dep:coqui-db"]
+db = ["db-sqlite", "coqui-db/postgres"]
+# The same tables on SQLite alone: a host that opens no PostgreSQL database carries no PostgreSQL
+# client and none of its TLS crates.
+db-sqlite = ["dep:coqui-db", "coqui-db/sqlite"]
 # Cached: lookups and decisions kept for a few seconds in front of a provider.
 cache = ["dep:moka"]
 
@@ -52,7 +55,7 @@ toml.workspace = true
 
 [[test]]
 name = "db"
-required-features = ["db"]
+required-features = ["db-sqlite"]
 
 [package.metadata.docs.rs]
 all-features = true

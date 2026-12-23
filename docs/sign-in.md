@@ -346,6 +346,12 @@ Once `decide` returns `complete: true`, the consumer records the standing sessio
 > but another process sharing the table—or the same process after a restart—ends it at
 > `idle_s`. Call `touch` off the request thread so requests never wait on a table write.
 
+> **A certificate is checked again only as it was accepted.** A certificate step passes by a pin
+> of its fingerprint, a pin of its public key, or a certificate authority. A host that checks a
+> session again by asking its directory about the fingerprint alone (after a restart, say) can
+> only do so for the first: it sets `Marks::certificate_pinned(true)` at sign-in when it found the
+> fingerprint pinned then, `false` otherwise, and asks again only for `Some(true)`.
+
 > **Browser cookie requests need `own_page` on mutations and WebSockets.** A browser sends its
 > cookie even from another site's page, so check `coqui_access_kit::cookie::own_page` before
 > changing state or opening a stream from a cookie. Pass only origins the host vouches for (its

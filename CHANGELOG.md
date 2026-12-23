@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`Marks::certificate_pinned`: how the certificate step was accepted.** `Some(true)` when the host found the certificate
+  step's fingerprint pinned at sign-in, `Some(false)` when it was accepted by a pin of its key or by a certificate authority,
+  `None` when not said. A host that checks a session again after a restart by the fingerprint alone does so only for
+  `Some(true)`. `flow`'s merge keeps it with the certificate it was said of: whoever's certificate stays, its mark stays, and
+  a certificate step that replaces the certificate replaces both. Records written before it read back with it `None`;
+  records are guatiao values in one column, so no table or schema version changes.
+- **`coqui-access-kit` feature `db-sqlite`.** `AccessTables` and `DbTable` over SQLite alone: coqui-db with `records` and
+  `sqlite`, without the PostgreSQL client and its TLS crates. `db` is `db-sqlite` with PostgreSQL and works as before.
+
 - **Account ownership (`owner`, `only`, `claim`, `owned_only`) across kinds, kit, and providers.**
   `coqui_access` adds `owner` (`Option<String>`) to `Lookup`, `Person`, `AccountInfo`, and
   `AccountPut`, plus `only` and `claim` flags on `AccountPut`, and distinguishable refusals
@@ -265,6 +274,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   written, an enrolment already waiting kept); before, anyone who could call `put` could replace a person's factor.
   Enrolment of an account with no secret, confirming and disabling are unchanged; the other providers ignore the field.
   A caller that builds `AccountPut` without `..AccountPut::default()` must name it.
+
+### Fixed
+
+- **`per_person` in one second ends the first issued.** `Sessions::issue` and `Flow`'s trim decided between sessions last
+  used (or waiting sign-ins begun) in the same second by their random id or digest, so a new one could push out the one
+  issued just before it instead of the first. Each new record carries an order stamp (`order`, the clock in nanoseconds,
+  increasing in the process) that decides it; a record written before has none and goes first.
 
 ### Added
 
