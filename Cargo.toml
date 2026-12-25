@@ -33,7 +33,7 @@ coqui-builder = { git = "https://github.com/Boriken-Dev/coqui-builder", rev = "8
 
 # Records in a host's database (coqui-access-kit, feature `db`): coqui-db's records over SQLite and PostgreSQL. Pre-1.0
 # and unpublished: pinned at the commit that brings the guatiao revision below, so a build has one guatiao.
-coqui-db = { git = "https://github.com/Boriken-Dev/coqui-db", rev = "4f196807f84b34cc66c1617df0e28dbfa4e38e33", default-features = false }
+coqui-db = { git = "https://github.com/Boriken-Dev/coqui-db", rev = "59d192cab78c5dc423d8ec2d50ad4ab2018f7ece", default-features = false }
 
 # guatiao main, pinned until a release carries what these crates use.
 guatiao = { git = "https://github.com/Boriken-Dev/guatiao", rev = "db837c57707d59e77779b903b5ba987f4c03292d" }
