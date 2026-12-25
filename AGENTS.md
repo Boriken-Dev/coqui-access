@@ -36,13 +36,13 @@ Regenerate the kind description after a deliberate contract change:
 
 ## Rules
 
-- Kind names and kind floor hashes are an ABI, and the hash covers every method of a kind,
-  optional (default-bodied) ones included: appending a method to a kind that exists changes its hash
-  and providers built before are refused. Extend a kind by a new kind, and a model by an `Option` field.
+- Kind names and kind floor hashes are an ABI. A kind grows by a method after its last one, marked
+  `#[guatiao(since = N)]` with a default body: its floor hash stays, and a provider built before still loads
+  and answers that body. Any other change to a method changes the hash, and providers built before are refused.
+  A model grows by an `Option` field.
 - Providers depend on `coqui-access`, `coqui-access-kit`, `coqui-builder` and `guatiao-builder` (a settings
   type and its configuration) and at most `coqui-peer-tls`, `coqui-peer` and `coqui-net-acl`; never on a
   host or on each other. Code two providers share belongs in a crate under `crates/`.
-  `coqui-peer` and `coqui-net-acl`; never on a host or on each other. Code two providers share belongs in a crate under `crates/`.
 - `coqui-peer-tls` is pinned to an exact version (`=0.0.0-alpha.1`) in
   `[workspace.dependencies]`, and `coqui-peer` and `coqui-net-acl` at what it depends on, so a
   build has one of each. A version not published yet resolves through a local
