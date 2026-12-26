@@ -16,11 +16,11 @@ use coqui_access::{Factor, Person, SignInContext, methods, purposes};
 use coqui_builder::Describe;
 
 use crate::secret;
-use crate::table::{Keyed, SourceError, Table, unix_now};
-use crate::ticket::{
+use crate::standing::{
     CLOCK_SKEW_S, Clock, SWEEP_INTERVAL_S, add_secs, check_nonzero_limits, order_stamp,
     table_error_message, turn,
 };
+use crate::table::{Keyed, SourceError, Table, unix_now};
 
 /// How long a session lasts from sign-in by default, in seconds: 12 hours.
 pub const DEFAULT_LASTS_S: u64 = 43_200;

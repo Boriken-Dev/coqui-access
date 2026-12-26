@@ -45,6 +45,31 @@ pub fn verify_mac(key: &[u8], domain: &str, parts: &[&[u8]], given: &[u8]) -> bo
   made for one domain is not another's. Any key length. `verify_mac` recomputes and compares in
   constant time (`verify_slice`); a tag of another length is `false`.
 
+## Signed tickets (`coqui_access_kit::ticket`)
+
+A text a URL carries for a short while, for a player or a device that can send no header.
+
+```rust
+pub const LEAST_KEY_BYTES: usize = 32;
+pub const MOST_HOLDER_BYTES: usize = 512;
+pub struct Tickets;                       // Debug: the domain and how many keys, never one
+pub fn Tickets::new(domain: impl Into<String>, keys: &[&[u8]]) -> Result<Tickets, TicketError>;
+pub fn Tickets::issue(&self, holder: &str, scope: &str, until_ms: i64) -> Result<(String, Ticket), TicketError>;
+pub fn Tickets::open(&self, text: &str, scope: &str, now_ms: i64) -> Option<Ticket>;
+pub struct Ticket { pub holder: String, pub name: String, pub until_ms: i64 }          // non_exhaustive
+pub enum TicketError { NoKey, WeakKey { least }, LongHolder { most }, NoRandom }       // non_exhaustive
+```
+
+- Checked by its signature alone (`secret::mac` over the whole text and the scope), so any process with the key reads it and
+  nothing is kept to check one. **Signed, not sealed**: whoever sees the address reads the holder, so give an id (a
+  session's, a key's), never a person's name, with its kind first (`s:`, `k:`) where there is more than one.
+- The scope is what it opens, and is not in the text: `open` is given it, and a ticket for one thing never opens another.
+  `None` does not say why (ended, another scope, not signed here), on purpose.
+- The first key signs and every key opens: put a new key first and keep the old one until its last ticket has ended. A
+  domain a purpose, whatever the key.
+- **The host's:** the clock, the keys, how long one lasts, whether the holder still stands, and revoking: keep the `name` of a
+  revoked ticket until its `until_ms`.
+
 ## Sealed secrets (`coqui_access_kit::seal`; `Sealer`, `Sealable`, `SealError` at the root)
 
 ```rust

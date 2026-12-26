@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::ticket`: signed tickets for an address.** `Tickets::issue` makes a short-lived text for a holder and a
+  scope, `Tickets::open` checks it by its signature alone. The scope is signed and not in the text, a key can be changed while
+  older tickets still open, and each ticket has a name to revoke it by. The clock, the keys and the revocations are the host's.
 - **`Marks::certificate_pinned`: how the certificate step was accepted.** `Some(true)` when the host found the certificate
   step's fingerprint pinned at sign-in, `Some(false)` when it was accepted by a pin of its key or by a certificate authority,
   `None` when not said. A host that checks a session again after a restart by the fingerprint alone does so only for
