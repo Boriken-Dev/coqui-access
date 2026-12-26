@@ -41,14 +41,6 @@ pub struct ProxyWordConfig {
     pub certificate_encoding: CertificateEncoding,
     /// Header holding a client certificate's subject, such as `CN=Doe,O=Ops`.
     pub subject_header: Option<String>,
-    /// Header holding the scheme the client asked with (`x-forwarded-proto`), a setting of
-    /// [`coqui_access_claims::forwarded::ProxyTrust`]. Its name is checked; a verdict carries
-    /// no scheme.
-    pub scheme_header: Option<String>,
-    /// Header holding the host the client asked for (`x-forwarded-host`), a setting of
-    /// [`coqui_access_claims::forwarded::ProxyTrust`]. Its name is checked; a verdict carries
-    /// no host.
-    pub host_header: Option<String>,
     /// How a certificate or subject names the account: picks tried in order over its fields
     /// (`subject.cn`, `san.email`, `san.upn`, ...). Default none: a forwarded certificate is
     /// answered as its claims, and a subject header names its CN, by `name`.
@@ -114,8 +106,6 @@ impl ProxyWord {
         // This provider answers by claims and its docs require a proxy that verifies the certificate.
         trust.certificate_verified = true;
         trust.subject_header = subject_header.clone();
-        trust.scheme_header = header(config.scheme_header);
-        trust.host_header = header(config.host_header);
         trust.max_certificate_bytes = config.max_certificate_bytes;
         Ok(Self {
             proxies: Proxies::new(&trust, &[]).map_err(|why| why.to_string())?,
@@ -425,27 +415,6 @@ mod tests {
         assert!(trusting(&["10.0.0.0/8", "ANY"]).is_err());
         assert_eq!(field_of("/O=Ops/CN=Doe", "cn"), Some("Doe".to_owned()));
         assert_eq!(field_of("CN=,O=Ops", "CN"), None);
-    }
-
-    #[test]
-    fn scheme_and_host_headers_are_taken_and_change_no_verdict() {
-        let named = |scheme: &str| {
-            ProxyWord::new(ProxyWordConfig {
-                trusted: vec!["10.0.0.1".to_owned()],
-                scheme_header: Some(scheme.to_owned()),
-                host_header: Some("X-Forwarded-Host".to_owned()),
-                ..ProxyWordConfig::default()
-            })
-        };
-        assert!(named("no header").unwrap_err().contains("scheme_header"));
-        let verdict = named("X-Forwarded-Proto")
-            .unwrap()
-            .authenticate(attempt(
-                Some("10.0.0.1"),
-                &[("x-remote-user", "alice"), ("x-forwarded-proto", "http")],
-            ))
-            .unwrap();
-        assert!(matches!(verdict, Verdict::Valid(Lookup { value, .. }) if value == "alice"));
     }
 
     #[test]

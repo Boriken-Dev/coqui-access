@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that is no address ends the walk with no address and is never skipped. `Caller` gains `scheme` (`Scheme::Http` or
   `Https`) and `host`: from `Forwarded`, the `proto` and `host` of the element the address came from; otherwise from the
   headers named by the new `ProxyTrust::scheme_header` and `host_header` (none by default, refused beside `forwarded`),
-  each taken only as one value. `coqui-access-proxy` takes both settings; its verdicts carry neither.
+  each taken only as one value.
 - **`coqui_access_kit::cookie::SessionCookie::over_plain_http`: a session cookie for a server with no TLS**, written
   without `Secure` (still `HttpOnly` and `SameSite=Strict`), under a name with neither `__Host-` nor `__Secure-`;
   `is_plain_http` says so, for a host to report. It takes a path, so a host under a prefix, reached both ways, holds one

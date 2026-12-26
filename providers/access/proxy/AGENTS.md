@@ -16,8 +16,6 @@ pub struct ProxyWordConfig {               // coqui_builder::Describe; the provi
     pub certificate_header: Option<String>,          // the client certificate the proxy verified
     pub certificate_encoding: CertificateEncoding,   // default PemUrl (`pem-url`); `auto` tells the encodings apart
     pub subject_header: Option<String>,  // client-certificate subject header
-    pub scheme_header: Option<String>,   // coqui-access-claims' setting: name checked, no verdict carries a scheme
-    pub host_header: Option<String>,     // likewise, for the host
     pub account: Vec<Pick>,              // default default_account(): none, so a forwarded certificate answers by claims
     pub max_certificate_bytes: Limit,    // default 16 384; a count or `none`
 }                                        // non_exhaustive; Default = an empty configuration
