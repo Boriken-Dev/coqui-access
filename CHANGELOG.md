@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_claims::forwarded` reads the RFC 7239 `Forwarded` header, ports, the scheme and the host.**
+  `address_header = "forwarded"` is walked from the right over each element's `for` (quoted strings and escapes, several
+  headers as one list). A hop in either kind of header may carry a port (`192.0.2.1:4711`, `[2001:db8::1]:4711`). A hop
+  that is no address ends the walk with no address and is never skipped. `Caller` gains `scheme` (`Scheme::Http` or
+  `Https`) and `host`: from `Forwarded`, the `proto` and `host` of the element the address came from; otherwise from the
+  headers named by the new `ProxyTrust::scheme_header` and `host_header` (none by default, refused beside `forwarded`),
+  each taken only as one value. `coqui-access-proxy` takes both settings; its verdicts carry neither.
 - **`coqui_access_kit::cookie::SessionCookie::over_plain_http`: a session cookie for a server with no TLS**, written
   without `Secure` (still `HttpOnly` and `SameSite=Strict`), under a name with neither `__Host-` nor `__Secure-`;
   `is_plain_http` says so, for a host to report. It gives up the transport: anybody on the network can read the token and
@@ -82,8 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `binds`, `binds_as`, `searches`, `accepted`, `live` and `peak`. Malformed input ends that connection and never panics a thread; dropped, it
   closes every connection, frees its port and joins its threads. It checks nothing a directory would: name it in `dev-dependencies` only.
 - **`coqui_access_claims::forwarded` reads who a proxied request comes from.** `ProxyTrust` (a `Describe` settings type, trusting nobody by
-  default) and `Proxies::new` check which proxies are believed: `trusted` addresses and networks (`any`, a /0 and `address_header =
-  "forwarded"` refused, an IPv4-mapped address or network read as the IPv4 one it maps), the address, certificate and subject headers, and
+  default) and `Proxies::new` check which proxies are believed: `trusted` addresses and networks (`any` and a /0 refused, an IPv4-mapped address or network read as the IPv4 one it maps), the address, certificate and subject headers, and
   `certificate_verified` (false by default, carried as `Presented::verified`: unverified, a certificate is good for a pinned fingerprint only), `Proxies::forwards_certificates`, `TrustError` (`key`, `entry`, `reason`; never a secret), and optionally a `secret_header` whose value must be one of the secrets given, compared in constant time against each. `Proxies::read` takes
   a `PeerTrust` and the headers as bytes and answers a `Caller`: the client's address (the first hop from the right of the address header
   that is no trusted proxy, `None` when that hop does not read or every hop is trusted), the certificate chain as `Forwarded::Absent`,

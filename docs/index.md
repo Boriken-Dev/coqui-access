@@ -41,7 +41,8 @@ whose `source` object says where the records live.
 
 `coqui_access_proxy` believes what a reverse proxy at a trusted address forwards: an account
 name, the client's certificate or its subject. A server that reads those headers itself uses
-`coqui_access_claims::forwarded`, which the provider is built on. **The front proxy must verify the
+`coqui_access_claims::forwarded`, which the provider is built on and which also answers the client's
+address, scheme and host, from the `X-Forwarded-*` headers or the RFC 7239 `Forwarded` header. **The front proxy must verify the
 client certificate and must strip these headers from what a client sends**; nothing here checks
 a CA.
 

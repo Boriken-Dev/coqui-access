@@ -47,6 +47,8 @@ user_header = "x-remote-user"      # optional; the default unless another header
 certificate_header = "x-client-cert"   # optional
 certificate_encoding = "pem-url"   # pem-url (nginx, ALB), der-base64 (Traefik, HAProxy), xfcc (Envoy), auto
 subject_header = "x-client-subject"    # optional
+scheme_header = "x-forwarded-proto"    # optional; the name is checked, a verdict carries no scheme
+host_header = "x-forwarded-host"       # optional; likewise
 account = [ { field = "san.email", by = "email" }, { field = "subject.cn", by = "name" } ]
 max_certificate_bytes = 16384
 ```

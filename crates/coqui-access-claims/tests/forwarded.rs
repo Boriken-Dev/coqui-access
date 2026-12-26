@@ -4,7 +4,8 @@ use std::net::IpAddr;
 
 use coqui_access::Limit;
 use coqui_access_claims::forwarded::{
-    Caller, CertificateEncoding, Forwarded, PeerTrust, Presented, Proxies, ProxyTrust, TrustError,
+    Caller, CertificateEncoding, Forwarded, PeerTrust, Presented, Proxies, ProxyTrust, Scheme,
+    TrustError,
 };
 use data_encoding::BASE64;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -93,6 +94,8 @@ fn nothing_is_believed_from_an_untrusted_peer() {
         stranger,
         Caller {
             address: address(CLIENT),
+            scheme: None,
+            host: None,
             certificate: Forwarded::Absent,
             subject: None,
             believed: false,
@@ -229,14 +232,21 @@ fn the_client_is_the_first_hop_from_the_right_that_is_no_trusted_proxy() {
 fn a_hop_that_does_not_read_gives_no_address() {
     for list in [
         "203.0.113.9, unknown",
-        "203.0.113.9:443",
         "203.0.113.9,",
         "",
         ",",
         "203.0.113.9, 192.0.2.3, garbage",
         "garbage, 10.0.0.1",
-        "[2001:db8::1]",
         "203.0.113.9/32",
+        "203.0.113.9:",
+        "203.0.113.9:65536",
+        "203.0.113.9:+80",
+        "203.0.113.9:http",
+        "203.0.113.9:_hidden",
+        "[203.0.113.9]:80",
+        "[2001:db8::1",
+        "[2001:db8::1]x",
+        "[2001:db8::1]:",
     ] {
         assert_eq!(
             walk(&[("x-forwarded-for", list.as_bytes())]),
@@ -817,15 +827,29 @@ fn a_policy_that_trusts_everyone_or_names_no_header_is_refused_by_key_and_entry(
         );
     }
     for name in ["forwarded", "Forwarded", "FORWARDED", " forwarded "] {
-        let why = refused(&|settings| settings.address_header = name.to_owned(), &[]);
-        assert!(
-            why.contains("address_header") && why.contains("forwarded"),
-            "{name}: {why}"
-        );
+        for key in ["scheme_header", "host_header"] {
+            let why = refused(
+                &|settings| {
+                    settings.address_header = name.to_owned();
+                    let header = Some("x-forwarded-proto".to_owned());
+                    match key {
+                        "scheme_header" => settings.scheme_header = header,
+                        _ => settings.host_header = header,
+                    }
+                },
+                &[],
+            );
+            assert!(
+                why.contains(key) && why.contains("forwarded"),
+                "{name} with {key}: {why}"
+            );
+        }
     }
     for name in ["no header", "", "x@y", "x:y", "é"] {
         for key in [
             "address_header",
+            "scheme_header",
+            "host_header",
             "certificate_header",
             "subject_header",
             "secret_header",
@@ -833,6 +857,8 @@ fn a_policy_that_trusts_everyone_or_names_no_header_is_refused_by_key_and_entry(
             let why = refused(
                 &|settings| match key {
                     "address_header" => settings.address_header = name.to_owned(),
+                    "scheme_header" => settings.scheme_header = Some(name.to_owned()),
+                    "host_header" => settings.host_header = Some(name.to_owned()),
                     "certificate_header" => settings.certificate_header = Some(name.to_owned()),
                     "subject_header" => settings.subject_header = Some(name.to_owned()),
                     _ => settings.secret_header = Some(name.to_owned()),
@@ -933,10 +959,16 @@ fn a_refusal_names_the_key_the_entry_and_the_reason() {
         "{shown}"
     );
 
-    let error = refusal(|s| s.address_header = "Forwarded".to_owned(), &[]);
+    let error = refusal(
+        |s| {
+            s.address_header = "Forwarded".to_owned();
+            s.host_header = Some("X-Forwarded-Host".to_owned());
+        },
+        &[],
+    );
     assert_eq!(
         (error.key(), error.entry()),
-        ("address_header", Some("Forwarded"))
+        ("host_header", Some("X-Forwarded-Host"))
     );
 
     let error = refusal(|s| s.certificate_header = Some("no header".to_owned()), &[]);
@@ -1013,4 +1045,286 @@ fn a_subject_no_proxy_verified_is_refused() {
         ("subject_header", Some("X-Client-Subject"))
     );
     assert!(error.reason().contains("certificate_verified"), "{error}");
+}
+
+#[test]
+fn an_address_may_carry_a_port() {
+    let list = |text: &str| walk(&[("x-forwarded-for", text.as_bytes())]);
+    for written in ["203.0.113.9", "203.0.113.9:4711", "203.0.113.9:0"] {
+        assert_eq!(list(written), address(CLIENT), "{written}");
+    }
+    for written in ["2001:db8::1", "[2001:db8::1]", "[2001:db8::1]:4711"] {
+        assert_eq!(list(written), address("2001:db8::1"), "{written}");
+    }
+    assert_eq!(
+        list("203.0.113.9:4711, 192.0.2.3:80, [::ffff:10.0.0.1]:443"),
+        address(CLIENT),
+        "trusted proxies are found with their ports"
+    );
+}
+
+#[test]
+fn an_entry_that_is_no_address_ends_the_walk_and_is_never_skipped() {
+    // An address stands left of each, which a walk that skipped would answer.
+    let mut answered = Vec::new();
+    for bad in [
+        "unknown",
+        "_hidden",
+        "",
+        " ",
+        "nonsense",
+        "for=198.51.100.7",
+    ] {
+        for list in [
+            format!("203.0.113.9, {bad}"),
+            format!("203.0.113.9, {bad}, 10.0.0.1"),
+        ] {
+            if walk(&[("x-forwarded-for", list.as_bytes())]).is_some() {
+                answered.push(list);
+            }
+        }
+    }
+    assert_eq!(answered, Vec::<String>::new());
+}
+
+fn rfc7239() -> Proxies {
+    let mut settings = trust();
+    settings.address_header = "Forwarded".to_owned();
+    Proxies::new(&settings, &[]).unwrap()
+}
+
+fn forwarded(value: &str) -> Caller {
+    read(&rfc7239(), &[("forwarded", value.as_bytes())])
+}
+
+#[test]
+fn forwarded_is_walked_from_the_right_over_each_for() {
+    for (value, expected) in [
+        ("for=203.0.113.9", CLIENT),
+        ("For=203.0.113.9;proto=https;by=10.0.0.1", CLIENT),
+        ("FOR=\"203.0.113.9:4711\"", CLIENT),
+        ("for=\"203.0.113.9:_port\"", CLIENT),
+        ("for=\"[2001:db8::1]\"", "2001:db8::1"),
+        ("for=\"[2001:db8::1]:4711\"", "2001:db8::1"),
+        ("for=198.51.100.7, for=203.0.113.9", CLIENT),
+        ("for=203.0.113.9, for=192.0.2.3, for=10.0.0.1", CLIENT),
+        ("for=203.0.113.9,for=\"[::ffff:10.0.0.1]\"", CLIENT),
+        (" for=203.0.113.9 ; proto=http ;, for=10.0.0.1 ", CLIENT),
+        // Escapes, and separators that are inside quotes and separate nothing.
+        ("for=\"203.0.113.\\9\"", CLIENT),
+        ("for=203.0.113.9;x=\"a, for=198.51.100.7;b\"", CLIENT),
+        (
+            "for=203.0.113.9;x=\"\\\", for=198.51.100.7;y=\\\\\"",
+            CLIENT,
+        ),
+        ("x=\"a,b\";for=203.0.113.9, for=10.0.0.1;x=\";,\"", CLIENT),
+    ] {
+        assert_eq!(forwarded(value).address, address(expected), "{value}");
+    }
+    let several: [(&str, &[u8]); 3] = [
+        ("Forwarded", b"for=198.51.100.7"),
+        ("forwarded", b"for=203.0.113.9, for=192.0.2.3"),
+        ("FORWARDED", b"for=10.0.0.1"),
+    ];
+    assert_eq!(
+        read(&rfc7239(), &several).address,
+        address(CLIENT),
+        "several headers are one list, in order"
+    );
+    for none in ["for=10.0.0.1", "for=192.0.2.3, for=10.0.0.1"] {
+        assert_eq!(
+            forwarded(none),
+            Caller {
+                believed: true,
+                ..Caller::default()
+            }
+        );
+    }
+    let other: [(&str, &[u8]); 1] = [("x-forwarded-for", CLIENT.as_bytes())];
+    assert_eq!(read(&rfc7239(), &other).address, None, "another header");
+}
+
+#[test]
+fn what_stands_left_of_the_answer_changes_nothing() {
+    for left in [
+        "garbage",
+        "for=unknown",
+        "for=198.51.100.7;x=\"",
+        "\"",
+        "for=\"198.51.100.7",
+        ";;;=",
+    ] {
+        let value = format!("{left}, for=203.0.113.9;proto=https");
+        let caller = forwarded(&value);
+        assert_eq!(caller.address, address(CLIENT), "{value:?}");
+        assert_eq!(caller.scheme, Some(Scheme::Https), "{value:?}");
+    }
+    let bytes: [(&str, &[u8]); 1] = [("forwarded", b"for=\xff\"\x01, for=203.0.113.9")];
+    assert_eq!(read(&rfc7239(), &bytes).address, address(CLIENT));
+}
+
+#[test]
+fn a_forwarded_element_that_is_no_address_ends_the_walk_and_is_never_skipped() {
+    // An address stands left of each, which a walk that skipped would answer.
+    let mut answered = Vec::new();
+    for bad in [
+        "for=unknown",
+        "for=_hidden",
+        "for=\"_hidden:80\"",
+        "proto=https",
+        "by=10.0.0.1;host=a.example",
+        "",
+        ";",
+        "nonsense",
+        "for=",
+        "for",
+        "=203.0.113.9",
+        "for =203.0.113.9",
+        "for= 203.0.113.9",
+        "for=203.0.113.9 proto=http",
+        "for=203.0.113.9:80",
+        "for=[2001:db8::1]",
+        "for=\"2001:db8::1\"",
+        "for=\"198.51.100.7",
+        "for=198.51.100.7\"",
+        "for=\"198.51.100.7\\\"",
+        "for=\"198.51.100.7\";x=\"\u{1}\"",
+        "for=198.51.100.7;for=198.51.100.8",
+        "for=198.51.100.7;proto=http;Proto=https",
+        "for=198.51.100.7;host=a;host=b",
+    ] {
+        for value in [
+            format!("for=203.0.113.9, {bad}"),
+            format!("for=203.0.113.9, {bad}, for=10.0.0.1"),
+        ] {
+            let nothing = Caller {
+                believed: true,
+                ..Caller::default()
+            };
+            if forwarded(&value) != nothing {
+                answered.push(value);
+            }
+        }
+    }
+    assert_eq!(answered, Vec::<String>::new());
+    let empty: [(&str, &[u8]); 2] = [("forwarded", b"for=203.0.113.9"), ("forwarded", b"")];
+    assert_eq!(read(&rfc7239(), &empty).address, None, "an empty header");
+}
+
+#[test]
+fn scheme_and_host_come_from_the_element_the_address_came_from() {
+    let asked = |value: &str| {
+        let caller = forwarded(value);
+        (caller.scheme, caller.host)
+    };
+    let owned = |host: &str| Some(host.to_owned());
+    assert_eq!(
+        asked("for=203.0.113.9;Proto=HTTPS;Host=\"portal.example:8443\""),
+        (Some(Scheme::Https), owned("portal.example:8443"))
+    );
+    // The outermost believed proxy wrote the element: not the one nearer, nor one further left.
+    assert_eq!(
+        asked(
+            "for=198.51.100.7;proto=https;host=left, for=203.0.113.9;proto=http;host=chosen, for=10.0.0.1;proto=https;host=near"
+        ),
+        (Some(Scheme::Http), owned("chosen"))
+    );
+    assert_eq!(
+        asked(
+            "for=198.51.100.7;proto=https;host=left, for=203.0.113.9, for=10.0.0.1;proto=https;host=near"
+        ),
+        (None, None),
+        "an element that says neither borrows neither"
+    );
+    assert_eq!(
+        asked("for=10.0.0.1;proto=https;host=near"),
+        (None, None),
+        "no address, no scheme and no host"
+    );
+    for (written, host) in [
+        ("a.example", "a.example"),
+        ("a.example.", "a.example."),
+        ("my_box", "my_box"),
+        ("192.0.2.1:80", "192.0.2.1:80"),
+        ("[2001:db8::1]", "[2001:db8::1]"),
+        ("[2001:db8::1]:8080", "[2001:db8::1]:8080"),
+    ] {
+        let value = format!("for=203.0.113.9;host=\"{written}\"");
+        assert_eq!(asked(&value).1, owned(host), "{written}");
+    }
+    for written in [
+        "",
+        "user@a.example",
+        "a.example/path",
+        "a.example?q",
+        "a.example#f",
+        "a b",
+        "a\\\\b",
+        "a..b",
+        ".a",
+        "a:",
+        "a:port",
+        "a:65536",
+        "a:1:2",
+        "2001:db8::1",
+        "[a.example]",
+        "[2001:db8::1]x",
+        "a.example, b.example",
+        "a\tb",
+    ] {
+        let value = format!("for=203.0.113.9;proto=ftp;host=\"{written}\"");
+        let caller = forwarded(&value);
+        assert_eq!((caller.scheme, caller.host), (None, None), "{written:?}");
+        assert_eq!(caller.address, address(CLIENT), "{written:?}");
+    }
+}
+
+#[test]
+fn scheme_and_host_headers_are_read_only_when_named_and_only_as_one_value() {
+    let headers: [(&str, &[u8]); 3] = [
+        ("x-forwarded-for", CLIENT.as_bytes()),
+        ("X-Forwarded-Proto", b"https"),
+        ("X-Forwarded-Host", b" portal.example:8443 "),
+    ];
+    let unasked = read(&proxies(), &headers);
+    assert_eq!((unasked.scheme, unasked.host), (None, None));
+
+    let mut settings = trust();
+    settings.scheme_header = Some("X-Forwarded-Proto".to_owned());
+    settings.host_header = Some("x-forwarded-host".to_owned());
+    let named = Proxies::new(&settings, &[]).unwrap();
+    let caller = read(&named, &headers);
+    assert_eq!(caller.scheme, Some(Scheme::Https));
+    assert_eq!(caller.host.as_deref(), Some("portal.example:8443"));
+    let alone = read(&named, &headers[1..]);
+    assert_eq!(alone.address, None);
+    assert_eq!(
+        alone.scheme,
+        Some(Scheme::Https),
+        "no address list is needed"
+    );
+
+    for (scheme, host) in [
+        (&b"http, https"[..], &b"a.example, b.example"[..]),
+        (b"https,", b"a.example,"),
+        (b"spdy", b"a.example/x"),
+        (b"", b""),
+        (b"\xff", b"\xff"),
+    ] {
+        let sent: [(&str, &[u8]); 2] = [("x-forwarded-proto", scheme), ("x-forwarded-host", host)];
+        let caller = read(&named, &sent);
+        assert_eq!((caller.scheme, caller.host), (None, None), "{scheme:?}");
+    }
+    let twice: [(&str, &[u8]); 4] = [
+        ("x-forwarded-proto", b"https"),
+        ("x-forwarded-proto", b"https"),
+        ("x-forwarded-host", b"a.example"),
+        ("x-forwarded-host", b"a.example"),
+    ];
+    let caller = read(&named, &twice);
+    assert_eq!((caller.scheme, caller.host), (None, None), "sent twice");
+
+    let stranger = named.read(PeerTrust::Address(address(CLIENT).unwrap()), &headers);
+    assert_eq!((stranger.scheme, stranger.host), (None, None));
+    assert_eq!(Scheme::Http.as_str(), "http");
 }
