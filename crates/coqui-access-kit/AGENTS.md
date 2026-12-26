@@ -728,6 +728,7 @@ impl Sessions {
     pub fn new(table: Arc<dyn Table<SessionRecord>>, limits: SessionLimits) -> Result<Self, SessionError>;
     pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
     pub fn issue(&self, who: SignedIn) -> Result<(String, Session), SessionError>;
+    pub fn import(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, until: Option<i64>) -> Result<Session, SessionError>;
     pub fn check(&self, token: &str) -> Result<Checked, SessionError>;
     pub fn standing(&self, id: &str) -> Result<Checked, SessionError>;
     pub fn touch(&self, id: &str, person: &str) -> Result<(), SessionError>;
@@ -748,6 +749,19 @@ impl Sessions {
   under domain `"session"`, compared in constant time. `standing(id)` skips the secret check
   for a host that already verified who asks (its own verified bearer, or an open stream);
   never pass an id a request merely claims.
+- **A token made elsewhere** is carried over with `import`, from `token_sha256`, the SHA-256 of the whole token: `check` and
+  `end` then take the token itself. **Only for tokens of at least 128 random bits**: the digest is neither salted nor slow,
+  and the session's id, written in logs and lists, is derived from it (by a hash under a domain of its own, so the id is
+  not the digest). The record keeps a hash of the digest under another domain. `check` and `end` look for an imported
+  session when the token has not the form `<id>.<secret>` or no record has that id; an imported record is never opened by
+  `<its id>.<anything>`, nor an issued one by the digest.
+- `import` ends the session at the earlier of `until` and `issued + lasts_s` (`until` only shortens). It is `Refused` for a
+  `person` holding a NUL, an `issued` more than 60 s ahead of the clock, and a session that has already run out. `seen` is
+  the time of the import, so `idle_s` runs from it. It evicts nothing; the next `issue` counts it towards `per_person`, and
+  everything else (`list`, `touch`, `standing`, `end_id`, `end_all`, `sweep`) treats it as any session.
+- **Importing a digest again** answers the session held, unchanged, whatever the other arguments say, so a carry-over that
+  stopped half way can be run again. A session signed out or swept is not remembered, so importing it again brings it
+  back: a host imports once and then drops its old store.
 - `check`, `standing` and `list` only read; any table read error (`Unavailable`, `Invalid`,
   `Unreadable`) answers `SessionError::Unavailable` (never `Gone` or `Refused`). An
   unreadable record fails its own key with `Unavailable`, is omitted from `list`, and is

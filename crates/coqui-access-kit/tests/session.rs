@@ -12,6 +12,7 @@ use coqui_access_kit::session::{
     Checked, Marks, SessionError, SessionLimits, SessionRecord, Sessions, SignedIn, Which,
 };
 use coqui_access_kit::{Table, secret};
+use sha2::{Digest, Sha256};
 use support::{CountingTable, MemoryFactory, StoreFactory};
 
 const START: i64 = 1_700_000_000;
@@ -947,6 +948,252 @@ fn a_limit_of_no_seconds_is_refused(factory: &dyn StoreFactory<SessionRecord>) {
     }
 }
 
+/// What a host holds of a token it gave out before it had sessions.
+fn digest(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+const OLD: &str = "3q2-7wEjRWeJq83vASNFZ4mrze8BI0VniavN7wEjRWc";
+
+fn stands(sessions: &Sessions, token: &str) -> bool {
+    matches!(sessions.check(token).unwrap(), Checked::Stands(_))
+}
+
+fn an_imported_token_opens_its_session_as_an_issued_one_would(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
+    let table = factory.fresh();
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default()
+        .lasts_s(Some(100_000))
+        .idle_s(Some(300));
+    let sessions = with_clock(table.clone(), limits, &now);
+
+    // Opaque, with a dot, with several, and longer than an issued token may be.
+    let long = "A".repeat(4_000);
+    for token in [
+        OLD,
+        "old.0123456789abcdef0123456789",
+        "a.b.c.d0123456789",
+        &long,
+    ] {
+        // Issued longer ago than the idle timeout: the timeout runs from the import.
+        let session = sessions
+            .import(
+                digest(token),
+                signed_in("ana", &[methods::PASSWORD]),
+                START - 5_000,
+                None,
+            )
+            .unwrap();
+        assert_eq!(session.issued, START - 5_000);
+        assert_eq!(session.seen, START);
+        assert_eq!(session.until, Some(START + 95_000));
+        let written = secret::hash_bytes(token.as_bytes());
+        assert!(!session.id.contains(&written), "an id is no digest");
+
+        let Checked::Stands(standing) = sessions.check(token).unwrap() else {
+            panic!("the old token opens its session");
+        };
+        assert_eq!(standing.person(), "ana");
+        assert_eq!(standing.id(), session.id);
+        assert!(matches!(
+            sessions.standing(&session.id).unwrap(),
+            Checked::Stands(_)
+        ));
+        assert!(
+            sessions
+                .list("ana")
+                .unwrap()
+                .iter()
+                .any(|s| s.id == session.id)
+        );
+        let stored = format!("{:?}", table.get(&session.id).unwrap().unwrap());
+        assert!(!stored.contains(token) && !stored.contains(&written));
+
+        assert!(sessions.end(token).unwrap());
+        assert!(!stands(&sessions, token));
+        assert!(!sessions.end(token).unwrap());
+    }
+
+    // Idle and touch, as any session.
+    let session = sessions
+        .import(
+            digest(OLD),
+            signed_in("ana", &[methods::PASSWORD]),
+            START,
+            None,
+        )
+        .unwrap();
+    now.store(START + 200, Ordering::SeqCst);
+    sessions.touch(&session.id, "ana").unwrap();
+    now.store(START + 499, Ordering::SeqCst);
+    assert_eq!(sessions.list("ana").unwrap()[0].seen, START + 200);
+    now.store(START + 500, Ordering::SeqCst);
+    assert!(!stands(&sessions, OLD));
+    assert_eq!(sessions.sweep().unwrap(), 1);
+}
+
+fn an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
+    let table = factory.fresh();
+    let now = Arc::new(AtomicI64::new(START));
+    let fixed = with_clock(
+        table.clone(),
+        SessionLimits::default().lasts_s(Some(1_000)),
+        &now,
+    );
+    let endless = with_clock(
+        table.clone(),
+        SessionLimits::default().lasts_s(None).idle_s(Some(60)),
+        &now,
+    );
+    let who = || signed_in("ana", &[methods::PASSWORD]);
+    let ends = |sessions: &Sessions, token: &str, until| {
+        sessions
+            .import(digest(token), who(), START - 100, until)
+            .unwrap()
+            .until
+    };
+    assert_eq!(ends(&fixed, "one", None), Some(START + 900));
+    assert_eq!(ends(&fixed, "two", Some(START + 50)), Some(START + 50));
+    assert_eq!(
+        ends(&fixed, "three", Some(START + 5_000)),
+        Some(START + 900)
+    );
+    assert_eq!(ends(&endless, "four", None), None);
+    assert_eq!(ends(&endless, "five", Some(START + 10)), Some(START + 10));
+    // An issue time within the clock skew is taken.
+    fixed
+        .import(digest("six"), who(), START + 60, None)
+        .unwrap();
+
+    let held = table.load().unwrap().records.len();
+    let refused = [
+        fixed.import(digest("a"), who(), START - 100, Some(START)),
+        fixed.import(digest("b"), who(), START - 1_000, None),
+        fixed.import(digest("c"), who(), START - 1_000, Some(START + 50)),
+        fixed.import(digest("d"), who(), START + 61, None),
+        fixed.import(digest("e"), signed_in("a\0na", &[]), START, None),
+        endless.import(digest("f"), who(), START - 100, Some(START - 1)),
+    ];
+    for refused in refused {
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(table.load().unwrap().records.len(), held);
+}
+
+fn a_digest_imported_again_answers_the_session_it_has(factory: &dyn StoreFactory<SessionRecord>) {
+    let table = factory.fresh();
+    let now = Arc::new(AtomicI64::new(START));
+    let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
+    let first = sessions
+        .import(
+            digest(OLD),
+            signed_in("ana", &[methods::PASSWORD]),
+            START - 10,
+            Some(START + 1_000),
+        )
+        .unwrap();
+    now.store(START + 500, Ordering::SeqCst);
+    let again = sessions
+        .import(digest(OLD), signed_in("ben", &[]), START, None)
+        .unwrap();
+    assert_eq!(again, first);
+    assert_eq!(table.load().unwrap().records.len(), 1);
+    assert!(sessions.list("ben").unwrap().is_empty());
+
+    // Signed out, it is not remembered: the same import brings it back.
+    assert!(sessions.end(OLD).unwrap());
+    sessions
+        .import(digest(OLD), signed_in("ana", &[]), START, None)
+        .unwrap();
+    assert!(stands(&sessions, OLD));
+}
+
+fn neither_an_imported_nor_an_issued_session_opens_the_others_way(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
+    let now = Arc::new(AtomicI64::new(START));
+    let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
+    let (issued, session) = sessions
+        .issue(signed_in("ana", &[methods::PASSWORD]))
+        .unwrap();
+    let (id, secret) = issued.split_once('.').unwrap();
+    let imported = sessions
+        .import(digest(OLD), signed_in("ana", &[]), START, None)
+        .unwrap();
+    let written = secret::hash_bytes(OLD.as_bytes());
+
+    for part in [OLD, &written, secret, "x", &imported.id] {
+        let forged = format!("{}.{part}", imported.id);
+        assert!(!stands(&sessions, &forged), "an imported record by its id");
+        assert!(!sessions.end(&forged).unwrap());
+    }
+    for alone in [
+        "",
+        ".",
+        secret,
+        id,
+        &imported.id,
+        &written,
+        &format!("{id}{secret}"),
+        &format!("{id}.{OLD}"),
+        &session.id,
+    ] {
+        assert!(!stands(&sessions, alone));
+        assert!(!sessions.end(alone).unwrap());
+    }
+    assert!(stands(&sessions, &issued));
+    assert!(stands(&sessions, OLD));
+}
+
+fn an_import_evicts_nothing_and_counts_like_any_session(factory: &dyn StoreFactory<SessionRecord>) {
+    let now = Arc::new(AtomicI64::new(START));
+    let sessions = with_clock(
+        factory.fresh(),
+        SessionLimits::default().per_person(Some(1)),
+        &now,
+    );
+    let (issued, _) = sessions.issue(signed_in("ana", &[methods::TOTP])).unwrap();
+    for token in ["first", "second"] {
+        sessions
+            .import(
+                digest(token),
+                signed_in("ana", &[methods::PASSWORD]),
+                START,
+                None,
+            )
+            .unwrap();
+    }
+    assert_eq!(sessions.list("ana").unwrap().len(), 3);
+    assert!(stands(&sessions, &issued) && stands(&sessions, "first"));
+
+    // Ended by cause and by id as issued ones are.
+    assert_eq!(sessions.end_all("ana", Which::Password).unwrap(), 2);
+    assert!(!stands(&sessions, "first") && stands(&sessions, &issued));
+    let third = sessions
+        .import(digest("third"), signed_in("ana", &[]), START, None)
+        .unwrap();
+    assert!(sessions.end_id("ana", &third.id).unwrap());
+    sessions
+        .import(digest("fourth"), signed_in("ana", &[]), START, None)
+        .unwrap();
+    assert_eq!(sessions.end_all("ana", Which::Every).unwrap(), 2);
+
+    // The next sign-in counts what was carried over.
+    sessions
+        .import(digest("fifth"), signed_in("ana", &[]), START, None)
+        .unwrap();
+    now.store(START + 1, Ordering::SeqCst);
+    let (next, _) = sessions.issue(signed_in("ana", &[])).unwrap();
+    assert!(stands(&sessions, &next) && !stands(&sessions, "fifth"));
+}
+
 /// Every test over the tables `$make` makes, each with the attributes given.
 macro_rules! session_tests {
     ([$(#[$attr:meta])*] $make:expr) => {
@@ -966,6 +1213,11 @@ macro_rules! session_tests {
             sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue,
             a_new_session_stands_when_the_old_ones_cannot_be_trimmed,
             a_limit_of_no_seconds_is_refused,
+            an_imported_token_opens_its_session_as_an_issued_one_would,
+            an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out,
+            a_digest_imported_again_answers_the_session_it_has,
+            neither_an_imported_nor_an_issued_session_opens_the_others_way,
+            an_import_evicts_nothing_and_counts_like_any_session,
         }
     };
     (@each $attrs:tt $make:expr; $($name:ident),* $(,)?) => {
