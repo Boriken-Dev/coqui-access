@@ -22,8 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   replay it. `SessionCookie::partitioned` now answers a `Result`, refusing such a cookie.
 - **`coqui_access_kit::session::Sessions::import`: a session whose token was made elsewhere.** A host that holds only the
   SHA-256 of the tokens it gave out carries them over, and `check` and `end` then take those tokens. For tokens of at least
-  128 random bits. The end may only be shortened, the session's id is derived from the digest and is not the digest,
-  importing the same token again answers the session held, and nothing of the person is evicted.
+  128 random bits. The end may only be shortened, and the session takes when its token was last used (`seen`), from
+  which the idle timeout runs. Its id is derived from the digest and is not the digest, importing the same token again
+  answers the session held, and nothing of the person is evicted.
 - **`coqui_access_kit::ticket`: signed tickets for an address.** `Tickets::issue` makes a short-lived text for a holder and a
   scope, `Tickets::open` checks it by its signature alone. The scope is signed and not in the text, a key can be changed while
   older tickets still open, and each ticket has a name to revoke it by. The clock, the keys and the revocations are the host's.

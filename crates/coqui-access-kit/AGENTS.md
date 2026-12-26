@@ -728,7 +728,7 @@ impl Sessions {
     pub fn new(table: Arc<dyn Table<SessionRecord>>, limits: SessionLimits) -> Result<Self, SessionError>;
     pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
     pub fn issue(&self, who: SignedIn) -> Result<(String, Session), SessionError>;
-    pub fn import(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, until: Option<i64>) -> Result<Session, SessionError>;
+    pub fn import(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, seen: i64, until: Option<i64>) -> Result<Session, SessionError>;
     pub fn check(&self, token: &str) -> Result<Checked, SessionError>;
     pub fn standing(&self, id: &str) -> Result<Checked, SessionError>;
     pub fn touch(&self, id: &str, person: &str) -> Result<(), SessionError>;
@@ -755,13 +755,15 @@ impl Sessions {
   not the digest). The record keeps a hash of the digest under another domain. `check` and `end` look for an imported
   session when the token has not the form `<id>.<secret>` or no record has that id; an imported record is never opened by
   `<its id>.<anything>`, nor an issued one by the digest.
-- `import` ends the session at the earlier of `until` and `issued + lasts_s` (`until` only shortens). It is `Refused` for a
-  `person` holding a NUL, an `issued` more than 60 s ahead of the clock, and a session that has already run out. `seen` is
-  the time of the import, so `idle_s` runs from it. It evicts nothing; the next `issue` counts it towards `per_person`, and
-  everything else (`list`, `touch`, `standing`, `end_id`, `end_all`, `sweep`) treats it as any session.
-- **Importing a digest again** answers the session held, unchanged, whatever the other arguments say, so a carry-over that
-  stopped half way can be run again. A session signed out or swept is not remembered, so importing it again brings it
-  back: a host imports once and then drops its old store.
+- `import` ends the session at the earlier of `until` and `issued + lasts_s` (`until` only shortens). `seen` is when the
+  token was last used (Unix seconds), held between `issued` and now: `idle_s` runs from it and `per_person` orders by it.
+  It is `Refused` for a `person` holding a NUL, an `issued` more than 60 s ahead of the clock, and, when the digest is not
+  held, a session that has already run out, by its end or by `idle_s` since `seen`. It evicts nothing; the next `issue`
+  counts it towards `per_person`, and everything else (`list`, `touch`, `standing`, `end_id`, `end_all`, `sweep`) treats
+  it as any session.
+- **Importing a digest again** answers the session held, unchanged, whatever the other arguments say of it (also when what
+  they give has run out by now), so a carry-over that stopped half way can be run again. A session signed out or swept is
+  not remembered, so importing it again brings it back: a host imports once and then drops its old store.
 - `check`, `standing` and `list` only read; any table read error (`Unavailable`, `Invalid`,
   `Unreadable`) answers `SessionError::Unavailable` (never `Gone` or `Refused`). An
   unreadable record fails its own key with `Unavailable`, is omitted from `list`, and is

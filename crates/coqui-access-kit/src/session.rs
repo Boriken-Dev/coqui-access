@@ -635,25 +635,28 @@ impl Sessions {
     /// and the session's id, which is written in logs and lists, is derived from it: a token
     /// that can be guessed can be found from the id.
     ///
-    /// The session ends at the earlier of `until` and `issued + lasts_s`. It counts as last
-    /// seen now, so an idle timeout runs from the import. No session of the person is evicted;
-    /// the next [`Sessions::issue`] counts this one towards `per_person`.
+    /// The session ends at the earlier of `until` and `issued + lasts_s`. `seen` is when the
+    /// token was last used, held between `issued` and now: the idle timeout runs from it, and
+    /// `per_person` orders by it. No session of the person is evicted; the next
+    /// [`Sessions::issue`] counts this one towards `per_person`.
     ///
     /// A digest whose session is held is answered with that session unchanged, whatever the
-    /// other arguments say, so a carry-over that stopped half way can be run again. A session
-    /// signed out or swept is not remembered: importing its digest again brings it back, so
-    /// import once and then drop the old store.
+    /// other arguments say of it, so a carry-over that stopped half way can be run again. A
+    /// session signed out or swept is not remembered: importing its digest again brings it
+    /// back, so import once and then drop the old store.
     ///
     /// # Errors
     ///
     /// [`SessionError::Refused`] when [`SignedIn::person`] holds a NUL, `issued` is more than
-    /// 60 s ahead of the clock or the session has already run out, and
-    /// [`SessionError::Unavailable`] when the table cannot be read or written.
+    /// 60 s ahead of the clock, or no session is held and this one has already run out, by its
+    /// end or by `idle_s` since `seen`; [`SessionError::Unavailable`] when the table cannot be
+    /// read or written.
     pub fn import(
         &self,
         token_sha256: [u8; 32],
         who: SignedIn,
         issued: i64,
+        seen: i64,
         until: Option<i64>,
     ) -> Result<Session, SessionError> {
         check_person(&who.person)?;
@@ -665,28 +668,32 @@ impl Sessions {
         }
         let longest = self.limits.lasts_s.map(|lasts| add_secs(issued, lasts));
         let until = [until, longest].into_iter().flatten().min();
-        if until.is_some_and(|until| now >= until) {
-            return Err(SessionError::Refused(
-                "the session has already run out".to_owned(),
-            ));
-        }
+        // A use is neither before the issue nor after now.
+        let seen = seen.max(issued).min(now);
         let (id, secret_hash) = imported_keys(&HEXLOWER.encode(&token_sha256));
         let record = SessionRecord {
             id: id.clone(),
             secret_hash,
             signed_in: who,
             issued,
-            seen: now,
+            seen,
             until,
             order: Some(order_stamp()),
         };
+        let run_out = !record_alive_with(&record, now, None, self.limits.idle_s);
         let mut held = None;
         self.table
             .update_one(&id, &mut |current| {
                 held = current.cloned();
-                Ok(current.is_none().then(|| record.clone()))
+                Ok((current.is_none() && !run_out).then(|| record.clone()))
             })
             .map_err(table_error)?;
+        // A held session is answered whatever this call says of its age.
+        if held.is_none() && run_out {
+            return Err(SessionError::Refused(
+                "the session has already run out".to_owned(),
+            ));
+        }
         let record = held.unwrap_or(record);
         let seen = record.seen;
         Ok(record.into_session(seen))

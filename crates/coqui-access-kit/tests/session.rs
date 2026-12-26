@@ -969,26 +969,35 @@ fn an_imported_token_opens_its_session_as_an_issued_one_would(
         .idle_s(Some(300));
     let sessions = with_clock(table.clone(), limits, &now);
 
-    // Opaque, with a dot, with several, and longer than an issued token may be.
+    // A prefix and 32 random bytes as base64url, which hold no dot.
+    let prefixed = secret::generate("app_").unwrap();
+    assert!(prefixed.len() == 47 && !prefixed.contains('.'));
+    // With a dot, with several, and longer than an issued token may be.
+    let dotted = format!("{}.{}", &prefixed[..20], &prefixed[20..]);
     let long = "A".repeat(4_000);
     for token in [
-        OLD,
+        prefixed.as_str(),
+        &dotted,
         "old.0123456789abcdef0123456789",
         "a.b.c.d0123456789",
         &long,
     ] {
-        // Issued longer ago than the idle timeout: the timeout runs from the import.
         let session = sessions
             .import(
                 digest(token),
                 signed_in("ana", &[methods::PASSWORD]),
                 START - 5_000,
+                START - 100,
                 None,
             )
             .unwrap();
         assert_eq!(session.issued, START - 5_000);
-        assert_eq!(session.seen, START);
+        assert_eq!(session.seen, START - 100);
         assert_eq!(session.until, Some(START + 95_000));
+        assert_eq!(
+            sessions.list("ana").unwrap(),
+            std::slice::from_ref(&session)
+        );
         let written = secret::hash_bytes(token.as_bytes());
         assert!(!session.id.contains(&written), "an id is no digest");
 
@@ -1001,13 +1010,6 @@ fn an_imported_token_opens_its_session_as_an_issued_one_would(
             sessions.standing(&session.id).unwrap(),
             Checked::Stands(_)
         ));
-        assert!(
-            sessions
-                .list("ana")
-                .unwrap()
-                .iter()
-                .any(|s| s.id == session.id)
-        );
         let stored = format!("{:?}", table.get(&session.id).unwrap().unwrap());
         assert!(!stored.contains(token) && !stored.contains(&written));
 
@@ -1016,22 +1018,88 @@ fn an_imported_token_opens_its_session_as_an_issued_one_would(
         assert!(!sessions.end(token).unwrap());
     }
 
-    // Idle and touch, as any session.
+    // Idle from when the token was last used, and touched as any session.
     let session = sessions
         .import(
             digest(OLD),
             signed_in("ana", &[methods::PASSWORD]),
-            START,
+            START - 5_000,
+            START - 100,
             None,
         )
         .unwrap();
+    now.store(START + 199, Ordering::SeqCst);
+    assert_eq!(sessions.list("ana").unwrap()[0].seen, START - 100);
     now.store(START + 200, Ordering::SeqCst);
+    assert!(sessions.list("ana").unwrap().is_empty());
+    assert!(!stands(&sessions, OLD));
+    now.store(START + 199, Ordering::SeqCst);
     sessions.touch(&session.id, "ana").unwrap();
+    now.store(START + 498, Ordering::SeqCst);
+    assert_eq!(sessions.list("ana").unwrap()[0].seen, START + 199);
     now.store(START + 499, Ordering::SeqCst);
-    assert_eq!(sessions.list("ana").unwrap()[0].seen, START + 200);
-    now.store(START + 500, Ordering::SeqCst);
     assert!(!stands(&sessions, OLD));
     assert_eq!(sessions.sweep().unwrap(), 1);
+}
+
+fn an_imports_last_use_is_kept_between_its_issue_and_now(
+    factory: &dyn StoreFactory<SessionRecord>,
+) {
+    let table = factory.fresh();
+    let now = Arc::new(AtomicI64::new(START));
+    let idle = with_clock(
+        table.clone(),
+        SessionLimits::default()
+            .lasts_s(Some(10_000))
+            .idle_s(Some(300)),
+        &now,
+    );
+    let who = || signed_in("ana", &[methods::PASSWORD]);
+    for (token, issued, seen, kept) in [
+        ("as given", START - 900, START - 299, START - 299),
+        ("before the issue", START - 50, START - 1_000, START - 50),
+        ("after now", START - 50, START + 500, START),
+        ("issued by a clock ahead", START + 60, START + 60, START),
+    ] {
+        let session = idle
+            .import(digest(token), who(), issued, seen, None)
+            .unwrap();
+        assert_eq!(session.seen, kept, "{token}");
+    }
+
+    let held = table.load().unwrap().records.len();
+    for (issued, seen) in [
+        (START - 900, START - 300),
+        (START - 900, START - 901),
+        (START - 300, i64::MIN),
+    ] {
+        let refused = idle.import(digest("idle"), who(), issued, seen, None);
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(table.load().unwrap().records.len(), held);
+
+    // With no idle limit an old use is no refusal.
+    let fixed = with_clock(factory.fresh(), SessionLimits::default(), &now);
+    let session = fixed
+        .import(digest("old"), who(), START - 9_000, START - 8_000, None)
+        .unwrap();
+    assert_eq!(session.seen, START - 8_000);
+
+    // `per_person` ends the one unused longest, by the use each was imported with.
+    let two = with_clock(
+        factory.fresh(),
+        SessionLimits::default().per_person(Some(2)),
+        &now,
+    );
+    two.import(digest("unused"), who(), START - 200, START - 150, None)
+        .unwrap();
+    two.import(digest("used"), who(), START - 900, START - 10, None)
+        .unwrap();
+    two.issue(who()).unwrap();
+    assert!(!stands(&two, "unused") && stands(&two, "used"));
 }
 
 fn an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out(
@@ -1052,7 +1120,7 @@ fn an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out(
     let who = || signed_in("ana", &[methods::PASSWORD]);
     let ends = |sessions: &Sessions, token: &str, until| {
         sessions
-            .import(digest(token), who(), START - 100, until)
+            .import(digest(token), who(), START - 100, START, until)
             .unwrap()
             .until
     };
@@ -1066,17 +1134,17 @@ fn an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out(
     assert_eq!(ends(&endless, "five", Some(START + 10)), Some(START + 10));
     // An issue time within the clock skew is taken.
     fixed
-        .import(digest("six"), who(), START + 60, None)
+        .import(digest("six"), who(), START + 60, START, None)
         .unwrap();
 
     let held = table.load().unwrap().records.len();
     let refused = [
-        fixed.import(digest("a"), who(), START - 100, Some(START)),
-        fixed.import(digest("b"), who(), START - 1_000, None),
-        fixed.import(digest("c"), who(), START - 1_000, Some(START + 50)),
-        fixed.import(digest("d"), who(), START + 61, None),
-        fixed.import(digest("e"), signed_in("a\0na", &[]), START, None),
-        endless.import(digest("f"), who(), START - 100, Some(START - 1)),
+        fixed.import(digest("a"), who(), START - 100, START, Some(START)),
+        fixed.import(digest("b"), who(), START - 1_000, START, None),
+        fixed.import(digest("c"), who(), START - 1_000, START, Some(START + 50)),
+        fixed.import(digest("d"), who(), START + 61, START, None),
+        fixed.import(digest("e"), signed_in("a\0na", &[]), START, START, None),
+        endless.import(digest("f"), who(), START - 100, START, Some(START - 1)),
     ];
     for refused in refused {
         assert!(
@@ -1096,12 +1164,13 @@ fn a_digest_imported_again_answers_the_session_it_has(factory: &dyn StoreFactory
             digest(OLD),
             signed_in("ana", &[methods::PASSWORD]),
             START - 10,
+            START - 5,
             Some(START + 1_000),
         )
         .unwrap();
     now.store(START + 500, Ordering::SeqCst);
     let again = sessions
-        .import(digest(OLD), signed_in("ben", &[]), START, None)
+        .import(digest(OLD), signed_in("ben", &[]), START, START + 500, None)
         .unwrap();
     assert_eq!(again, first);
     assert_eq!(table.load().unwrap().records.len(), 1);
@@ -1110,9 +1179,23 @@ fn a_digest_imported_again_answers_the_session_it_has(factory: &dyn StoreFactory
     // Signed out, it is not remembered: the same import brings it back.
     assert!(sessions.end(OLD).unwrap());
     sessions
-        .import(digest(OLD), signed_in("ana", &[]), START, None)
+        .import(digest(OLD), signed_in("ana", &[]), START, START, None)
         .unwrap();
     assert!(stands(&sessions, OLD));
+
+    // Run again after the session was used on: what was held then would be refused now.
+    let idle = with_clock(
+        factory.fresh(),
+        SessionLimits::default().idle_s(Some(300)),
+        &now,
+    );
+    let carried = |seen| idle.import(digest(OLD), signed_in("ana", &[]), START, seen, None);
+    let first = carried(START + 500).unwrap();
+    now.store(START + 700, Ordering::SeqCst);
+    idle.touch(&first.id, "ana").unwrap();
+    now.store(START + 900, Ordering::SeqCst);
+    let again = carried(START + 500).expect("a held session is answered");
+    assert_eq!((again.id, again.seen), (first.id, START + 700));
 }
 
 fn neither_an_imported_nor_an_issued_session_opens_the_others_way(
@@ -1125,7 +1208,7 @@ fn neither_an_imported_nor_an_issued_session_opens_the_others_way(
         .unwrap();
     let (id, secret) = issued.split_once('.').unwrap();
     let imported = sessions
-        .import(digest(OLD), signed_in("ana", &[]), START, None)
+        .import(digest(OLD), signed_in("ana", &[]), START, START, None)
         .unwrap();
     let written = secret::hash_bytes(OLD.as_bytes());
 
@@ -1160,35 +1243,26 @@ fn an_import_evicts_nothing_and_counts_like_any_session(factory: &dyn StoreFacto
         &now,
     );
     let (issued, _) = sessions.issue(signed_in("ana", &[methods::TOTP])).unwrap();
-    for token in ["first", "second"] {
+    let carry = |token: &str, steps: &[&str]| {
         sessions
-            .import(
-                digest(token),
-                signed_in("ana", &[methods::PASSWORD]),
-                START,
-                None,
-            )
-            .unwrap();
-    }
+            .import(digest(token), signed_in("ana", steps), START, START, None)
+            .unwrap()
+    };
+    carry("first", &[methods::PASSWORD]);
+    carry("second", &[methods::PASSWORD]);
     assert_eq!(sessions.list("ana").unwrap().len(), 3);
     assert!(stands(&sessions, &issued) && stands(&sessions, "first"));
 
     // Ended by cause and by id as issued ones are.
     assert_eq!(sessions.end_all("ana", Which::Password).unwrap(), 2);
     assert!(!stands(&sessions, "first") && stands(&sessions, &issued));
-    let third = sessions
-        .import(digest("third"), signed_in("ana", &[]), START, None)
-        .unwrap();
+    let third = carry("third", &[]);
     assert!(sessions.end_id("ana", &third.id).unwrap());
-    sessions
-        .import(digest("fourth"), signed_in("ana", &[]), START, None)
-        .unwrap();
+    carry("fourth", &[]);
     assert_eq!(sessions.end_all("ana", Which::Every).unwrap(), 2);
 
     // The next sign-in counts what was carried over.
-    sessions
-        .import(digest("fifth"), signed_in("ana", &[]), START, None)
-        .unwrap();
+    carry("fifth", &[]);
     now.store(START + 1, Ordering::SeqCst);
     let (next, _) = sessions.issue(signed_in("ana", &[])).unwrap();
     assert!(stands(&sessions, &next) && !stands(&sessions, "fifth"));
@@ -1214,6 +1288,7 @@ macro_rules! session_tests {
             a_new_session_stands_when_the_old_ones_cannot_be_trimmed,
             a_limit_of_no_seconds_is_refused,
             an_imported_token_opens_its_session_as_an_issued_one_would,
+            an_imports_last_use_is_kept_between_its_issue_and_now,
             an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out,
             a_digest_imported_again_answers_the_session_it_has,
             neither_an_imported_nor_an_issued_session_opens_the_others_way,
