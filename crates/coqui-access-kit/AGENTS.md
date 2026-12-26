@@ -795,8 +795,10 @@ impl Sessions {
 pub struct SessionCookie;               // Debug, Clone, PartialEq, Eq
 impl SessionCookie {
     pub fn new(name: &str) -> Result<Self, String>;   // "__Host-" (Path=/) or "__Secure-" only; valid cookie name
-    pub fn path(self, path: &str) -> Result<Self, String>;   // "__Secure-" only; starts with `/`, no `;` or controls
-    pub fn partitioned(self) -> Self;                 // SameSite=None; Partitioned
+    pub fn over_plain_http(name: &str) -> Result<Self, String>;   // no `Secure`; neither prefix, in any case
+    pub fn is_plain_http(&self) -> bool;              // made with `over_plain_http`: for a host to report
+    pub fn path(self, path: &str) -> Result<Self, String>;   // not on "__Host-"; starts with `/`, no `;` or controls
+    pub fn partitioned(self) -> Result<Self, String>;   // SameSite=None; Partitioned; `Err` over plain HTTP
     pub fn set(&self, token: &str, lasts: Duration) -> String;
     pub fn clear(&self) -> String;
     pub fn read<'h>(&self, headers: &[(&str, &'h [u8])]) -> Option<&'h str>;   // None if sent twice
@@ -804,8 +806,13 @@ impl SessionCookie {
 pub fn own_page(headers: &[(&str, &[u8])], own: &[&str]) -> bool;
 ```
 
-- `SessionCookie::set` and `clear` always emit `HttpOnly; Secure` and `SameSite=Strict`
-  (or `SameSite=None; Partitioned` after `partitioned()`).
+- `SessionCookie::set` and `clear` always emit `HttpOnly` and `SameSite=Strict` (or `SameSite=None; Partitioned`
+  after `partitioned()`), and `Secure` unless the cookie was made with `over_plain_http`.
+- **`over_plain_http` is for a server with no TLS**, such as one on a home network, where a browser drops a `Secure`
+  cookie. **It gives up the transport: anybody on the network can read the token and replay it**, and can set or replace
+  the cookie. A name with `__Host-` or `__Secure-`, in any letter case, is refused, since a browser refuses it without
+  `Secure`. `own_page` takes an `http://host:port` page like any other (over plain HTTP a browser sends `Origin` but no
+  `Sec-Fetch-Site`, which `own_page` does not require).
 - `read` matches `Cookie` header names without ASCII case and returns `None` if the named
   cookie is absent, empty, non-UTF-8, or appears more than once (in one header or across
   headers).

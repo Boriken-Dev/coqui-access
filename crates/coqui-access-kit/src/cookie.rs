@@ -1,8 +1,8 @@
 //! Session cookies and browser origin checks.
 //!
 //! A session cookie carries a token issued by [`crate::session::Sessions`] with `Secure`,
-//! `HttpOnly` and (unless partitioned for cross-site framing) `SameSite=Strict`.
-//! [`SessionCookie::read`] returns `None` whenever the cookie appears more than once in a
+//! `HttpOnly` and (unless partitioned for cross-site framing) `SameSite=Strict`; only
+//! [`SessionCookie::over_plain_http`] leaves `Secure` out. [`SessionCookie::read`] returns `None` whenever the cookie appears more than once in a
 //! request, because a second value can be planted by a sibling host. [`own_page`] checks that
 //! browser requests that change state or open streams come from one of the host's own pages.
 
@@ -22,6 +22,7 @@ pub struct SessionCookie {
     name: String,
     path: String,
     partitioned: bool,
+    plain_http: bool,
 }
 
 impl SessionCookie {
@@ -42,14 +43,54 @@ impl SessionCookie {
         if suffix.is_empty() || !name.bytes().all(is_token_byte) {
             return Err("not a valid cookie name".to_owned());
         }
-        Ok(Self {
+        Ok(Self::named(name, false))
+    }
+
+    /// A session cookie for a server a browser reaches over plain HTTP, written without
+    /// `Secure` so that the browser keeps it. It stays `HttpOnly` and `SameSite=Strict`.
+    ///
+    /// **This gives up the transport.** Anybody on the network can read the token and replay
+    /// it, and can set or replace the cookie. Use [`SessionCookie::new`] wherever there is
+    /// TLS.
+    ///
+    /// # Errors
+    ///
+    /// Returns a reason when `name` begins with `"__Host-"` or `"__Secure-"` in any letter
+    /// case (a browser refuses such a cookie without `Secure`), is empty, or contains
+    /// characters not allowed in an HTTP cookie name.
+    pub fn over_plain_http(name: &str) -> Result<Self, String> {
+        let prefixed = [HOST_PREFIX, SECURE_PREFIX].iter().any(|prefix| {
+            name.as_bytes()
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix.as_bytes()))
+        });
+        if prefixed {
+            return Err(format!(
+                "a cookie without `Secure` cannot be named \"{HOST_PREFIX}\" or \"{SECURE_PREFIX}\""
+            ));
+        }
+        if name.is_empty() || !name.bytes().all(is_token_byte) {
+            return Err("not a valid cookie name".to_owned());
+        }
+        Ok(Self::named(name, true))
+    }
+
+    fn named(name: &str, plain_http: bool) -> Self {
+        Self {
             name: name.to_owned(),
             path: "/".to_owned(),
             partitioned: false,
-        })
+            plain_http,
+        }
     }
 
-    /// Sets the `Path` attribute (`"__Secure-"` cookies only).
+    /// Whether the cookie is written without `Secure`
+    /// ([`SessionCookie::over_plain_http`]), for a host to report.
+    pub fn is_plain_http(&self) -> bool {
+        self.plain_http
+    }
+
+    /// Sets the `Path` attribute (not on a `"__Host-"` cookie).
     ///
     /// # Errors
     ///
@@ -68,10 +109,17 @@ impl SessionCookie {
 
     /// Marks the cookie `SameSite=None; Partitioned` instead of `SameSite=Strict`, for pages
     /// framed by another site.
-    #[must_use]
-    pub fn partitioned(mut self) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns a reason on a cookie made with [`SessionCookie::over_plain_http`]: a browser
+    /// takes neither attribute without `Secure`.
+    pub fn partitioned(mut self) -> Result<Self, String> {
+        if self.plain_http {
+            return Err("a partitioned cookie needs `Secure`".to_owned());
+        }
         self.partitioned = true;
-        self
+        Ok(self)
     }
 
     /// Formats the `Set-Cookie` header value storing `token` for `lasts`.
@@ -90,8 +138,9 @@ impl SessionCookie {
         } else {
             "SameSite=Strict"
         };
+        let secure = if self.plain_http { "" } else { "; Secure" };
         format!(
-            "{name}={value}; Path={path}; HttpOnly; Secure; {same_site}; Max-Age={max_age}",
+            "{name}={value}; Path={path}; HttpOnly{secure}; {same_site}; Max-Age={max_age}",
             name = self.name,
             path = self.path,
         )
@@ -138,7 +187,8 @@ impl SessionCookie {
 /// and `Sec-Fetch-Site`, when sent, appears once with value `same-origin`.
 ///
 /// `own` must contain only addresses the host vouches for (its configured address, or one
-/// made from `Host` after verifying that name against its own list).
+/// made from `Host` after verifying that name against its own list). An `http://host:port`
+/// address is one as any other; a browser sends it no `Sec-Fetch-Site`.
 pub fn own_page(headers: &[(&str, &[u8])], own: &[&str]) -> bool {
     let mut origin_header: Option<&[u8]> = None;
     let mut fetch_site_header: Option<&[u8]> = None;

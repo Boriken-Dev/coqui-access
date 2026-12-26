@@ -16,7 +16,10 @@ fn cookie_set_and_clear_exact_text_for_each_name_and_option() {
         "__Host-session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
     );
 
-    let host_part = SessionCookie::new("__Host-session").unwrap().partitioned();
+    let host_part = SessionCookie::new("__Host-session")
+        .unwrap()
+        .partitioned()
+        .unwrap();
     assert_eq!(
         host_part.set("id1.sec1", Duration::from_secs(60)),
         "__Host-session=id1.sec1; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=60"
@@ -53,7 +56,8 @@ fn cookie_set_and_clear_exact_text_for_each_name_and_option() {
         .unwrap()
         .path("/portal")
         .unwrap()
-        .partitioned();
+        .partitioned()
+        .unwrap();
     assert_eq!(
         secure_part.set("id3.sec3", Duration::from_secs(300)),
         "__Secure-session=id3.sec3; Path=/portal; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=300"
@@ -228,4 +232,78 @@ fn own_page_checks_origin_and_sec_fetch_site() {
         ],
         own
     ));
+}
+
+#[test]
+fn a_cookie_for_plain_http_has_no_secure_and_keeps_the_rest() {
+    let plain = SessionCookie::over_plain_http("session").unwrap();
+    assert!(plain.is_plain_http());
+    assert_eq!(
+        plain.set("id1.sec1", Duration::from_secs(3600)),
+        "session=id1.sec1; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600"
+    );
+    assert_eq!(
+        plain.clear(),
+        "session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+    assert_eq!(
+        plain.read(&[("cookie", b"a=1; session=tok.en")]),
+        Some("tok.en")
+    );
+    assert_eq!(plain.read(&[("cookie", b"session=a; session=b")]), None);
+    assert!(
+        plain
+            .clone()
+            .path("/app")
+            .unwrap()
+            .clear()
+            .contains("; Path=/app; ")
+    );
+    assert!(plain.partitioned().is_err(), "partitioned needs Secure");
+    for secure in ["__Host-session", "__Secure-session"] {
+        assert!(!SessionCookie::new(secure).unwrap().is_plain_http());
+    }
+}
+
+#[test]
+fn a_cookie_for_plain_http_takes_no_prefix_that_needs_secure() {
+    for bad in [
+        "__Host-session",
+        "__Secure-session",
+        "__host-session",
+        "__HOST-session",
+        "__secure-session",
+        "__SeCuRe-",
+        "__Host-",
+        "",
+        "a b",
+        "a;b",
+        "a=b",
+        "é",
+        "__Hosé",
+    ] {
+        assert!(
+            SessionCookie::over_plain_http(bad).is_err(),
+            "name {bad:?} should be refused"
+        );
+    }
+    for good in ["s", "__Host", "__Securely", "app__Host-session"] {
+        SessionCookie::over_plain_http(good).unwrap();
+    }
+}
+
+#[test]
+fn own_page_takes_a_page_served_over_plain_http() {
+    let own = &["http://192.0.2.10:8080", "http://[2001:db8::1]:8080"];
+    // What a browser sends over plain HTTP: `Origin`, and no `Sec-Fetch-Site`.
+    assert!(own_page(&[("origin", b"http://192.0.2.10:8080")], own));
+    assert!(own_page(&[("origin", b"http://[2001:db8::1]:8080")], own));
+    for other in [
+        &b"http://192.0.2.10"[..],
+        b"http://192.0.2.10:8081",
+        b"https://192.0.2.10:8080",
+        b"http://192.0.2.11:8080",
+    ] {
+        assert!(!own_page(&[("origin", other)], own), "{other:?}");
+    }
 }

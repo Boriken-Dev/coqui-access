@@ -358,6 +358,11 @@ Once `decide` returns `complete: true`, the consumer records the standing sessio
 > configured origin, or one built from `Host` after checking it against the host's own list),
 > never an unchecked `Host` header. A bearer token needs none of this.
 
+> **With no TLS, the cookie is another one.** A browser drops a `Secure` cookie from a plain HTTP
+> server, so such a host makes its cookie with `SessionCookie::over_plain_http`, under a name with
+> no `__Host-` or `__Secure-` prefix, and gives `own_page` its `http://host:port`. That gives up the
+> transport: anybody on the network can read the token and replay it.
+
 ```rust
 use std::sync::Arc;
 use std::time::Duration;

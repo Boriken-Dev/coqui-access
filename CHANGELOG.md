@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::cookie::SessionCookie::over_plain_http`: a session cookie for a server with no TLS**, written
+  without `Secure` (still `HttpOnly` and `SameSite=Strict`), under a name with neither `__Host-` nor `__Secure-`;
+  `is_plain_http` says so, for a host to report. It gives up the transport: anybody on the network can read the token and
+  replay it. `SessionCookie::partitioned` now answers a `Result`, refusing such a cookie.
 - **`coqui_access_kit::session::Sessions::import`: a session whose token was made elsewhere.** A host that holds only the
   SHA-256 of the tokens it gave out carries them over, and `check` and `end` then take those tokens. For tokens of at least
   128 random bits. The end may only be shortened, the session's id is derived from the digest and is not the digest,
