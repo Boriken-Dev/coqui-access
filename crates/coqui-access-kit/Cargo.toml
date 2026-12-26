@@ -57,6 +57,10 @@ toml.workspace = true
 name = "db"
 required-features = ["db-sqlite"]
 
+[[test]]
+name = "file_lock"
+required-features = ["file"]
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
