@@ -307,3 +307,34 @@ fn own_page_takes_a_page_served_over_plain_http() {
         assert!(!own_page(&[("origin", other)], own), "{other:?}");
     }
 }
+
+#[test]
+fn two_cookies_under_one_prefix_never_read_each_other() {
+    let secure = SessionCookie::new("__Secure-app")
+        .unwrap()
+        .path("/app")
+        .unwrap();
+    let plain = SessionCookie::over_plain_http("app")
+        .unwrap()
+        .path("/app")
+        .unwrap();
+    let lasts = Duration::from_secs(60);
+    assert_eq!(
+        secure.set("t", lasts),
+        "__Secure-app=t; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=60"
+    );
+    assert_eq!(
+        plain.set("t", lasts),
+        "app=t; Path=/app; HttpOnly; SameSite=Strict; Max-Age=60"
+    );
+    assert_eq!(
+        plain.clear(),
+        "app=; Path=/app; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+
+    let both: [(&str, &[u8]); 1] = [("cookie", b"app=over-plain; __Secure-app=over-tls")];
+    assert_eq!(secure.read(&both), Some("over-tls"));
+    assert_eq!(plain.read(&both), Some("over-plain"));
+    assert_eq!(secure.read(&[("cookie", b"app=over-plain")]), None);
+    assert_eq!(plain.read(&[("cookie", b"__Secure-app=over-tls")]), None);
+}

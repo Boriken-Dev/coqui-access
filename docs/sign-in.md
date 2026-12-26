@@ -362,6 +362,13 @@ Once `decide` returns `complete: true`, the consumer records the standing sessio
 > server, so such a host makes its cookie with `SessionCookie::over_plain_http`, under a name with
 > no `__Host-` or `__Secure-` prefix, and gives `own_page` its `http://host:port`. That gives up the
 > transport: anybody on the network can read the token and replay it.
+>
+> A host reached both ways holds two cookies, `SessionCookie::new("__Secure-app")` and
+> `SessionCookie::over_plain_http("app")`, each with its `path`, and for each request uses only the
+> one for how the browser sent it: a believed proxy's scheme where it gave one
+> (`coqui_access_claims::forwarded`), else the connection's own. Neither name is read as the other,
+> so a cookie set over plain HTTP is not taken on a TLS request. The token itself is not tied to
+> either: read off the plain network, it opens its session over TLS too.
 
 ```rust
 use std::sync::Arc;

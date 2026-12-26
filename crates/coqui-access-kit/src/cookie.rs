@@ -51,7 +51,42 @@ impl SessionCookie {
     ///
     /// **This gives up the transport.** Anybody on the network can read the token and replay
     /// it, and can set or replace the cookie. Use [`SessionCookie::new`] wherever there is
-    /// TLS.
+    /// TLS. It takes [`SessionCookie::path`], for a host served under a prefix.
+    ///
+    /// # A host reached both ways
+    ///
+    /// Such a host holds two cookies and picks one for each request by whether the browser
+    /// sent it over TLS: a believed proxy's word where it gave one (the scheme
+    /// `coqui-access-claims` reads as `Caller::scheme`), else the host's own connection. A
+    /// proxy that ends TLS and reports no scheme leaves the host writing the cookie without
+    /// `Secure`. It sets, reads and clears the cookie picked and never falls back to the
+    /// other, and gives [`own_page`] the origin of that transport.
+    ///
+    /// The two names differ, so what was set over plain HTTP, by the host or by somebody on the
+    /// network, is not read as the `Secure` cookie. That keeps the cookies apart, not the
+    /// tokens: a token read off the plain network opens its session over TLS too.
+    ///
+    /// ```
+    /// use coqui_access_kit::cookie::SessionCookie;
+    ///
+    /// # fn main() -> Result<(), String> {
+    /// let secure = SessionCookie::new("__Secure-app")?.path("/app")?;
+    /// let plain = SessionCookie::over_plain_http("app")?.path("/app")?;
+    ///
+    /// // `proxy_says_tls` is `None` when no believed proxy reported a scheme.
+    /// let pick = |proxy_says_tls: Option<bool>, own_tls: bool| {
+    ///     if proxy_says_tls.unwrap_or(own_tls) { &secure } else { &plain }
+    /// };
+    ///
+    /// let set_over_plain: [(&str, &[u8]); 1] = [("cookie", b"app=token")];
+    /// assert_eq!(pick(None, false).read(&set_over_plain), Some("token"));
+    /// assert_eq!(pick(None, true).read(&set_over_plain), None);
+    /// // The proxy's word is the browser's side, whatever the host's own connection is.
+    /// assert!(!pick(Some(true), false).is_plain_http());
+    /// assert!(pick(Some(false), true).is_plain_http());
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///

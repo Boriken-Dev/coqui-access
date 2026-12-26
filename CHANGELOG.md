@@ -18,8 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each taken only as one value. `coqui-access-proxy` takes both settings; its verdicts carry neither.
 - **`coqui_access_kit::cookie::SessionCookie::over_plain_http`: a session cookie for a server with no TLS**, written
   without `Secure` (still `HttpOnly` and `SameSite=Strict`), under a name with neither `__Host-` nor `__Secure-`;
-  `is_plain_http` says so, for a host to report. It gives up the transport: anybody on the network can read the token and
-  replay it. `SessionCookie::partitioned` now answers a `Result`, refusing such a cookie.
+  `is_plain_http` says so, for a host to report. It takes a path, so a host under a prefix, reached both ways, holds one
+  cookie of each kind and picks by how the request arrived. It gives up the transport: anybody on the network can read
+  the token and replay it. `SessionCookie::partitioned` now answers a `Result`, refusing such a cookie.
 - **`coqui_access_kit::session::Sessions::import`: a session whose token was made elsewhere.** A host that holds only the
   SHA-256 of the tokens it gave out carries them over, and `check` and `end` then take those tokens. For tokens of at least
   128 random bits. The end may only be shortened, and the session takes when its token was last used (`seen`), from

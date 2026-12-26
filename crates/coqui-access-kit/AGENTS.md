@@ -813,8 +813,26 @@ pub fn own_page(headers: &[(&str, &[u8])], own: &[&str]) -> bool;
 - **`over_plain_http` is for a server with no TLS**, such as one on a home network, where a browser drops a `Secure`
   cookie. **It gives up the transport: anybody on the network can read the token and replay it**, and can set or replace
   the cookie. A name with `__Host-` or `__Secure-`, in any letter case, is refused, since a browser refuses it without
-  `Secure`. `own_page` takes an `http://host:port` page like any other (over plain HTTP a browser sends `Origin` but no
-  `Sec-Fetch-Site`, which `own_page` does not require).
+  `Secure`. It takes `path`, for a host served under a prefix. `own_page` takes an `http://host:port` page like any
+  other (over plain HTTP a browser sends `Origin` but no `Sec-Fetch-Site`, which `own_page` does not require).
+- **A host reached both ways** holds two cookies and picks one for each request by whether the browser sent it over
+  TLS: a believed proxy's word where it gave one (`coqui-access-claims`' `Caller::scheme`), else the host's own
+  connection. So a proxy saying `http` wins over a TLS connection from it, and one that ends TLS must report the scheme
+  (`scheme_header`, or `forwarded`), or the cookie is written without `Secure`.
+
+  ```rust
+  let secure = SessionCookie::new("__Secure-app")?.path("/app")?;
+  let plain = SessionCookie::over_plain_http("app")?.path("/app")?;
+  // caller: coqui_access_claims::forwarded::Caller; own_tls: whether the request's connection is TLS
+  let over_tls = caller.scheme.map_or(own_tls, |scheme| scheme == Scheme::Https);
+  let cookie = if over_tls { &secure } else { &plain };
+  ```
+
+  It sets, reads and clears the cookie picked and never falls back to the other, and gives `own_page` the origin of
+  that transport (`https://…` or `http://…`). The names differ, so **what was set over plain HTTP, by the host or by
+  somebody on the network, is not read as the `Secure` cookie**. That keeps the cookies apart, not the tokens: a token
+  read off the plain network opens its session over TLS too. A sign-out ends the session (`Sessions::end`), which is
+  what counts; over TLS a host may clear both cookies.
 - `read` matches `Cookie` header names without ASCII case and returns `None` if the named
   cookie is absent, empty, non-UTF-8, or appears more than once (in one header or across
   headers).
