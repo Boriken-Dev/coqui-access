@@ -102,7 +102,9 @@ fn links() -> Vec<Json> {
 
 #[test]
 fn the_cases_the_dart_package_reads_are_current() {
-    let document = json!({"answers": answers(), "links": links()});
+    let mut document = json!({"answers": answers(), "links": links()});
+    // Another crate of the build may turn on serde_json's `preserve_order`.
+    document.sort_all_objects();
     let text = serde_json::to_string_pretty(&document).unwrap() + "\n";
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
     if std::env::var_os("COQUI_WRITE_PAIRING_CASES").is_some() {
