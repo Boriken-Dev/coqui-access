@@ -998,6 +998,9 @@ looks the person up, asks `SignInPolicy`, issues with `Sessions::issue(approved.
   the person's own device shows no such code. A device whose `take` answers `None` tells the person that somebody else
   may have taken the offer, and to refuse it.
 - A host that makes no sessions gives `Approver::Person` and brings its own `Stands`.
+- **A device's side in Dart** is the package `coqui_access`, in this library's repository. Its host adds `left_s` (`ends`
+  less the server's time, whole seconds) to the `ask` and `take` replies, since a device's clock may be wrong by years,
+  and answers an approval with `{"kind": "approved", ..}` and its own session, never `Approved`.
 
 `link(page, code)` puts the code in the fragment of the application's own address:
 `https://host/pair` to `https://host/pair#code=ABC123`, and an address with a fragment of its own keeps it,

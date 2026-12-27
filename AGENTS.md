@@ -19,6 +19,7 @@ README; those headers describe the public API and ship with the crate.
 | --- | --- |
 | `crates/` | Library crates: kinds, kit, roles, sign-in rules, item ACLs. The TLS peer crate and the network address list crate (`coqui-net-acl`) live in their own repositories and come from crates.io. |
 | `providers/access/<name>/` | A provider as an ordinary library. |
+| `bindings/dart/coqui_access/` | Plain Dart: the device's side of pairing, no native code. Its `AGENTS.md` is the API header. A kit test (`pairing_cases`) writes its `test/pairing_cases.json`; `COQUI_WRITE_PAIRING_CASES=1` regenerates it. |
 | `providers/access/<name>/plugin/`, `crates/coqui-roles/plugin/`, `crates/coqui-access-signin/plugin/` | The same provider as a `cdylib`: its Guatiao config, the `providers!` line, and (password, key, mtls, totp, passkey) the storage formats it offers (`toml`, `json`) as a kit `Codec`. The passkey plugin offers four kinds, and a host builds one instance per kind, so what a sign-in carries between them (the registrations waiting, the challenges) is in files beside `source`. |
 | `docs/`, `mkdocs.yml` | Narrative site; Rust API docs are published under `/rust/`. |
 
@@ -29,6 +30,15 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+```
+
+The Dart package, from `bindings/dart/coqui_access`; its end-to-end suite runs the example server, built first:
+
+```bash
+cargo build -p coqui-access-kit --example pairing_server
+dart analyze --fatal-infos && dart format --output=none --set-exit-if-changed .
+dart test
+dart test -p chrome -c dart2js -c dart2wasm   # headless and muted (dart_test.yaml)
 ```
 
 Regenerate the kind description after a deliberate contract change:
