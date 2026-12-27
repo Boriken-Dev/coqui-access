@@ -112,6 +112,24 @@ fn a_bad_peer_at_start_up_closes_itself_alone() {
 }
 
 #[test]
+fn a_certificate_that_is_no_fingerprint_closes_its_peer_alone() {
+    for certificate in [
+        "bad".to_owned(),
+        format!("sha512:{}", "a".repeat(128)),
+        id_of("ben").to_string()[..20].to_owned(),
+    ] {
+        let mut bad = record("2", "ben");
+        bad.certificate = Some(certificate);
+        let (_, peers) = over([record("1", "ana"), bad]);
+        signs_in(&peers, "ana");
+        internal(present(&peers, "ben"));
+        assert!(peers.waiting().unwrap().is_empty(), "not a stranger's");
+        let reason = "the certificate is not identified by its SHA-256 fingerprint";
+        assert_eq!(refused(&peers), [pair("ben", reason)]);
+    }
+}
+
+#[test]
 fn a_peer_that_goes_bad_while_running_closes_itself_alone_until_it_is_mended() {
     let (table, peers) = over([record("1", "ana"), record("2", "ben")]);
     signs_in(&peers, "ben");

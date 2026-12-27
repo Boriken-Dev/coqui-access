@@ -79,10 +79,11 @@ pub struct PeerRecord {
     pub id: String,
     /// The peer's name; unique in the table.
     pub name: String,
-    /// The SHA-256 fingerprint of a certificate it pins: written in its canonical form, read
-    /// in any spelling `coqui-peer-tls` reads. Absent for an account pinned by other means.
-    #[map(as_text)]
-    pub certificate: Option<PeerId>,
+    /// The SHA-256 fingerprint of a certificate it pins, in any spelling `coqui-peer-tls`
+    /// reads; what the provider writes is canonical (`sha256:<hex>`). Text that is no such
+    /// fingerprint sets this record aside, and no other. Absent for an account pinned by other
+    /// means.
+    pub certificate: Option<String>,
     /// Further pins, each naming its `kind` (`fingerprint` or `key`): with `certificate`,
     /// everything the account is known by. A certificate renewed on the same key keeps a
     /// `key` pin. An account holds at least one pin and at most the provider's `max_pins`.
@@ -108,7 +109,7 @@ impl PeerRecord {
         Self {
             id: id.into(),
             name: name.into(),
-            certificate: Some(*certificate),
+            certificate: Some(certificate.canonical()),
             pins: Vec::new(),
             email: None,
             groups: Vec::new(),
@@ -155,20 +156,29 @@ impl PeerRecord {
         self
     }
 
+    /// The pin `certificate` names; the inner `None` when its text is no SHA-256 fingerprint.
+    fn own_pin(&self) -> Option<Option<Normal>> {
+        self.certificate.as_deref().map(|text| {
+            text.parse::<PeerId>()
+                .ok()
+                .filter(|id| id.digest() == Digest::Sha256)
+                .map(|id| Normal::of_fingerprint(&id))
+        })
+    }
+
     /// Every pin the peer holds, in one spelling; `None` when one is not valid.
     fn held(&self) -> Option<Vec<Normal>> {
-        self.certificate
-            .iter()
-            .map(|id| Some(Normal::of_fingerprint(id)))
+        self.own_pin()
+            .into_iter()
             .chain(self.pins.iter().map(Pin::normal))
             .collect()
     }
 
     /// The pins of the peer that are valid, in one spelling, whatever the others are.
     fn valid_pins(&self) -> impl Iterator<Item = Normal> + '_ {
-        self.certificate
-            .iter()
-            .map(Normal::of_fingerprint)
+        self.own_pin()
+            .flatten()
+            .into_iter()
             .chain(self.pins.iter().filter_map(Pin::normal))
     }
 
@@ -192,10 +202,8 @@ impl PeerRecord {
         if self.pin_count() >= most {
             return Err(SourceError::Full);
         }
-        match (normal.kind, self.certificate) {
-            (Kind::Fingerprint, None) => {
-                self.certificate = pin.value.parse::<PeerId>().ok();
-            }
+        match (normal.kind, self.certificate.is_some()) {
+            (Kind::Fingerprint, false) => self.certificate = Some(normal.value),
             _ => self.pins.push(Pin {
                 kind: pin.kind.clone(),
                 value: normal.value,
@@ -207,8 +215,7 @@ impl PeerRecord {
     /// Takes one pin away; when this is the last pin on a disabled record, the record keeps
     /// no pins.
     fn take_pin(&mut self, normal: &Normal) {
-        let own = self.certificate.as_ref().map(Normal::of_fingerprint);
-        if own.as_ref() == Some(normal) {
+        if self.own_pin().flatten().as_ref() == Some(normal) {
             self.certificate = None;
         } else {
             self.pins
@@ -1130,6 +1137,9 @@ fn key_of_leaf(attempt: &Attempt, chain: &[coqui_access::guatiao::Bytes]) -> Opt
 /// What each peer must be, and that no two have one name, one id or one pin.
 fn checks(max: usize, max_pins: usize, limits: RecordLimits) -> RecordChecks<PeerRecord> {
     RecordChecks::new(max, move |peer: &PeerRecord| {
+        if peer.own_pin() == Some(None) {
+            return Some("the certificate is not identified by its SHA-256 fingerprint");
+        }
         let Some(held) = peer.held() else {
             return Some("a pin is no SHA-256 fingerprint or public key");
         };
@@ -1143,11 +1153,6 @@ fn checks(max: usize, max_pins: usize, limits: RecordLimits) -> RecordChecks<Pee
             .any(|(at, pin)| held[..at].contains(pin))
         {
             Some("the peer holds one pin twice")
-        } else if peer
-            .certificate
-            .is_some_and(|id| id.digest() != Digest::Sha256)
-        {
-            Some("the certificate is not identified by its SHA-256 fingerprint")
         } else if !limits.allows_field(&peer.id) {
             Some("the id is not valid")
         } else if !limits.allows_field(&peer.name) {
@@ -1538,10 +1543,12 @@ mod tests {
         assert_eq!(PeerRecord::from_value(&value).unwrap(), record);
         let mut grouped = map.clone();
         grouped.set("certificate", known.to_base32_grouped());
-        assert_eq!(PeerRecord::from_value(&grouped.into()).unwrap(), record);
+        let read = PeerRecord::from_value(&grouped.into()).unwrap();
+        assert!(read.holds(&Normal::of_fingerprint(&known)));
         let mut bad = map;
         bad.set("certificate", "bad");
-        assert!(PeerRecord::from_value(&bad.into()).is_err());
+        let read = PeerRecord::from_value(&bad.into()).unwrap();
+        assert!(read.held().is_none());
     }
 
     #[test]

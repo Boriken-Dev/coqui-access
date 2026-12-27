@@ -318,7 +318,21 @@ mod tests {
         ));
         std::fs::write(
             &path,
-            "[[peers]]\nid='service-1'\nname='site-a'\ncertificate='bad'\n",
+            format!(
+                "[[peers]]\nid='1'\nname='site-a'\ncertificate='{certificate}'\n\
+                 [[peers]]\nid='2'\nname='site-b'\ncertificate='bad'\n"
+            ),
+        )
+        .unwrap();
+        let provider = MtlsAccountsProvider::try_from(config(&path)).unwrap();
+        let answer = provider.authenticate(shown(&certificate)).unwrap();
+        assert!(matches!(answer, Verdict::Valid(_)));
+        let listed = provider.accounts().unwrap();
+        assert!(!listed[0].is_unreadable());
+        assert!(listed[1].is_unreadable(), "the bad line alone");
+        std::fs::write(
+            &path,
+            "[[peers]]\nid='service-1'\nname='site-a'\nmore='x'\n",
         )
         .unwrap();
         assert!(MtlsAccountsProvider::try_from(config(&path)).is_err());

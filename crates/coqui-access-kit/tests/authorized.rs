@@ -594,6 +594,9 @@ mod matched {
         let junk = Arc::new(MemoryTable::from_records([AccountPin::new(
             "alice", "nonsense",
         )]));
-        assert!(TablePins::new(junk).is_err());
+        let source = TablePins::new(junk).unwrap();
+        assert_eq!(source.set_aside().unwrap().len(), 1);
+        let alice = person("alice", None, None);
+        assert!(source.check(&alice, &only_key()).is_err());
     }
 }
