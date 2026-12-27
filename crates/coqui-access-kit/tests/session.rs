@@ -9,7 +9,7 @@ use std::sync::{Arc, Barrier};
 
 use coqui_access::{Factor, Person, methods, purposes};
 use coqui_access_kit::session::{
-    Checked, Marks, SessionError, SessionLimits, SessionRecord, Sessions, SignedIn, Which,
+    Checked, Issued, Marks, SessionError, SessionLimits, SessionRecord, Sessions, SignedIn, Which,
 };
 use coqui_access_kit::{Table, secret};
 use sha2::{Digest, Sha256};
@@ -48,10 +48,18 @@ fn token_verification_and_no_secret_in_table_debug_or_errors(
     let now = Arc::new(AtomicI64::new(START));
     let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
 
-    let (token1, s1) = sessions
+    let Issued {
+        token: token1,
+        session: s1,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
-    let (token2, _s2) = sessions
+    let Issued {
+        token: token2,
+        session: _s2,
+        ..
+    } = sessions
         .issue(signed_in("ben", &[methods::PASSWORD]))
         .unwrap();
     let (id1, secret1) = token1.split_once('.').unwrap();
@@ -141,7 +149,11 @@ fn fixed_end_and_idle_time_each_alone_and_both_and_neither(
         SessionLimits::default().lasts_s(Some(100)).idle_s(None),
         &now,
     );
-    let (tok_fix, s_fix) = fixed.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
+    let Issued {
+        token: tok_fix,
+        session: s_fix,
+        ..
+    } = fixed.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
     assert_eq!(s_fix.until, Some(START + 100));
     now.store(START + 99, Ordering::SeqCst);
     let Checked::Stands(st) = fixed.check(&tok_fix).unwrap() else {
@@ -159,7 +171,11 @@ fn fixed_end_and_idle_time_each_alone_and_both_and_neither(
         SessionLimits::default().lasts_s(None).idle_s(Some(120)),
         &now,
     );
-    let (tok_idle, s_idle) = idle.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
+    let Issued {
+        token: tok_idle,
+        session: s_idle,
+        ..
+    } = idle.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
     assert_eq!(s_idle.until, None);
     now.store(START + 100, Ordering::SeqCst);
     let Checked::Stands(st) = idle.check(&tok_idle).unwrap() else {
@@ -180,8 +196,8 @@ fn fixed_end_and_idle_time_each_alone_and_both_and_neither(
             .idle_s(Some(100)),
         &now,
     );
-    let (tok_b1, _) = both.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
-    let (tok_b2, _) = both.issue(signed_in("ben", &[methods::PASSWORD])).unwrap();
+    let Issued { token: tok_b1, .. } = both.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
+    let Issued { token: tok_b2, .. } = both.issue(signed_in("ben", &[methods::PASSWORD])).unwrap();
     now.store(START + 80, Ordering::SeqCst);
     assert!(matches!(both.check(&tok_b2).unwrap(), Checked::Stands(_)));
     now.store(START + 100, Ordering::SeqCst);
@@ -199,7 +215,11 @@ fn check_and_standing_write_nothing(factory: &dyn StoreFactory<SessionRecord>) {
     let raw = factory.fresh();
     let now = Arc::new(AtomicI64::new(START));
     let issuer = with_clock(raw.clone(), SessionLimits::default(), &now);
-    let (token, sess) = issuer
+    let Issued {
+        token,
+        session: sess,
+        ..
+    } = issuer
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
 
@@ -232,7 +252,11 @@ fn is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives
     let limits = SessionLimits::default().lasts_s(None).idle_s(Some(1_200));
     // interval = 1200 / 10 = 120s.
     let sessions = Arc::new(with_clock(table.clone(), limits, &now));
-    let (token, sess) = sessions
+    let Issued {
+        token,
+        session: sess,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
 
@@ -310,7 +334,7 @@ fn is_due_once_across_hundred_threads_retried_on_failure_and_touch_never_revives
         SessionLimits::default().lasts_s(Some(86_400)).idle_s(None),
         &now,
     );
-    let (tok_hr, _) = no_idle.issue(signed_in("ana", &[methods::KEY])).unwrap();
+    let Issued { token: tok_hr, .. } = no_idle.issue(signed_in("ana", &[methods::KEY])).unwrap();
     now.store(START + 3599, Ordering::SeqCst);
     let Checked::Stands(st) = no_idle.check(&tok_hr).unwrap() else {
         panic!();
@@ -332,7 +356,7 @@ fn host_never_touching_keeps_in_process_but_second_sessions_ends_at_idle(
     let first = with_clock(table.clone(), limits, &now);
     let second = with_clock(table, limits, &now);
 
-    let (token, _) = first.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
+    let Issued { token, .. } = first.issue(signed_in("ana", &[methods::PASSWORD])).unwrap();
     // First process checks at +80s without calling touch.
     now.store(START + 80, Ordering::SeqCst);
     assert!(matches!(first.check(&token).unwrap(), Checked::Stands(_)));
@@ -351,11 +375,19 @@ fn per_person_eviction_programs_apart_off_and_concurrent(
     let limits = SessionLimits::default().per_person(Some(2));
     let sessions = with_clock(table, limits, &now);
 
-    let (p1, s1) = sessions
+    let Issued {
+        token: p1,
+        session: s1,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     now.store(START + 10, Ordering::SeqCst);
-    let (p2, s2) = sessions
+    let Issued {
+        token: p2,
+        session: s2,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     // Use p1 at +20 so p2 is now the one unused longest.
@@ -363,10 +395,10 @@ fn per_person_eviction_programs_apart_off_and_concurrent(
     assert!(matches!(sessions.check(&p1).unwrap(), Checked::Stands(_)));
 
     // Programs are counted apart: 2 program sessions do not evict page sessions.
-    let (prog1, _) = sessions
+    let Issued { token: prog1, .. } = sessions
         .issue(signed_in("ana", &[methods::KEY]).program(true))
         .unwrap();
-    let (prog2, _) = sessions
+    let Issued { token: prog2, .. } = sessions
         .issue(signed_in("ana", &[methods::KEY]).program(true))
         .unwrap();
     assert!(matches!(sessions.check(&p2).unwrap(), Checked::Stands(_)));
@@ -376,7 +408,11 @@ fn per_person_eviction_programs_apart_off_and_concurrent(
 
     // A 3rd page session evicts p2 (unused longest).
     now.store(START + 30, Ordering::SeqCst);
-    let (p3, s3) = sessions
+    let Issued {
+        token: p3,
+        session: s3,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     assert!(matches!(sessions.check(&p2).unwrap(), Checked::Gone));
@@ -443,7 +479,7 @@ fn per_person_eviction_in_one_second_ends_the_first_issued(
             sessions
                 .issue(signed_in("ana", &[methods::PASSWORD]))
                 .unwrap()
-                .0
+                .token
         })
         .collect();
     let standing: Vec<bool> = tokens
@@ -462,34 +498,47 @@ fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
     let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
 
     // Password session that merely carried a certificate as a mark (not a step).
-    let (tok_pw_with_cert_mark, s_pw_mark) = sessions
+    let Issued {
+        token: tok_pw_with_cert_mark,
+        session: s_pw_mark,
+        ..
+    } = sessions
         .issue(
             signed_in("ana", &[methods::PASSWORD])
                 .marks(Marks::default().certificate("sha256:carried")),
         )
         .unwrap();
-    let (tok_cert_keep, s_cert_keep) = sessions
+    let Issued {
+        token: tok_cert_keep,
+        session: s_cert_keep,
+        ..
+    } = sessions
         .issue(
             signed_in("ana", &[methods::CERTIFICATE])
                 .marks(Marks::default().certificate("sha256:keep")),
         )
         .unwrap();
-    let (tok_cert_drop, _) = sessions
+    let Issued {
+        token: tok_cert_drop,
+        ..
+    } = sessions
         .issue(
             signed_in("ana", &[methods::CERTIFICATE])
                 .marks(Marks::default().certificate("sha256:drop")),
         )
         .unwrap();
-    let (tok_pk1, _) = sessions
+    let Issued { token: tok_pk1, .. } = sessions
         .issue(signed_in("ana", &[methods::PASSKEY]).marks(Marks::default().passkey("cred-1")))
         .unwrap();
-    let (tok_pk2, _) = sessions
+    let Issued { token: tok_pk2, .. } = sessions
         .issue(signed_in("ana", &[methods::PASSKEY]).marks(Marks::default().passkey("cred-2")))
         .unwrap();
-    let (tok_totp, _) = sessions
+    let Issued {
+        token: tok_totp, ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD, methods::TOTP]))
         .unwrap();
-    let (tok_rec, _) = sessions
+    let Issued { token: tok_rec, .. } = sessions
         .issue(signed_in(
             "ana",
             &[methods::PASSWORD, methods::RECOVERY_CODE],
@@ -497,7 +546,11 @@ fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
         .unwrap();
 
     // Another person's sessions must stay untouched by everything.
-    let (tok_bob, s_bob) = sessions
+    let Issued {
+        token: tok_bob,
+        session: s_bob,
+        ..
+    } = sessions
         .issue(
             signed_in(
                 "bob",
@@ -574,7 +627,9 @@ fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
     ));
 
     // Issue another for ana, then EveryBut keeps only s_cert_keep.
-    let (tok_extra, _) = sessions.issue(signed_in("ana", &[methods::KEY])).unwrap();
+    let Issued {
+        token: tok_extra, ..
+    } = sessions.issue(signed_in("ana", &[methods::KEY])).unwrap();
     assert_eq!(
         sessions
             .end_all("ana", Which::EveryBut(&s_cert_keep.id))
@@ -597,13 +652,13 @@ fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
     ));
 
     // Certificate { keep: None } and Passkey(None) end all of those steps.
-    let (tok_c, _) = sessions
+    let Issued { token: tok_c, .. } = sessions
         .issue(
             signed_in("ana", &[methods::CERTIFICATE])
                 .marks(Marks::default().certificate("sha256:any")),
         )
         .unwrap();
-    let (tok_p, _) = sessions
+    let Issued { token: tok_p, .. } = sessions
         .issue(signed_in("ana", &[methods::PASSKEY]).marks(Marks::default().passkey("cred-any")))
         .unwrap();
     assert_eq!(
@@ -617,7 +672,9 @@ fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
     assert!(matches!(sessions.check(&tok_p).unwrap(), Checked::Gone));
 
     // Every ends ana's sessions; bob's stays.
-    let (tok_last, _) = sessions.issue(signed_in("ana", &[methods::KEY])).unwrap();
+    let Issued {
+        token: tok_last, ..
+    } = sessions.issue(signed_in("ana", &[methods::KEY])).unwrap();
     assert_eq!(sessions.end_all("ana", Which::Every).unwrap(), 1);
     assert!(matches!(sessions.check(&tok_last).unwrap(), Checked::Gone));
     assert!(matches!(
@@ -629,7 +686,7 @@ fn every_which_and_end_id(factory: &dyn StoreFactory<SessionRecord>) {
 fn future_times_and_password_within(factory: &dyn StoreFactory<SessionRecord>) {
     let now = Arc::new(AtomicI64::new(START + 60));
     let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
-    let (tok, _) = sessions
+    let Issued { token: tok, .. } = sessions
         .issue(
             signed_in("ana", &[methods::PASSWORD]).marks(Marks::default().password_at(START + 60)),
         )
@@ -674,8 +731,16 @@ fn unavailable_table_is_never_gone_and_person_is_any_text_without_nul(
 
     let p1 = "ana one\nline";
     let p2 = "ana two\nline";
-    let (tok1, s1) = sessions.issue(signed_in(p1, &[methods::PASSWORD])).unwrap();
-    let (tok2, _s2) = sessions.issue(signed_in(p2, &[methods::PASSWORD])).unwrap();
+    let Issued {
+        token: tok1,
+        session: s1,
+        ..
+    } = sessions.issue(signed_in(p1, &[methods::PASSWORD])).unwrap();
+    let Issued {
+        token: tok2,
+        session: _s2,
+        ..
+    } = sessions.issue(signed_in(p2, &[methods::PASSWORD])).unwrap();
 
     assert_eq!(sessions.list(p1).unwrap().len(), 1);
     assert_eq!(sessions.list(p1).unwrap()[0].id, s1.id);
@@ -737,11 +802,19 @@ fn issue_stores_before_evicting(factory: &dyn StoreFactory<SessionRecord>) {
         .per_person(Some(2));
     let sessions = with_clock(table.clone(), limits, &now);
 
-    let (p1, _s1) = sessions
+    let Issued {
+        token: p1,
+        session: _s1,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     now.store(START + 50, Ordering::SeqCst);
-    let (p2, _s2) = sessions
+    let Issued {
+        token: p2,
+        session: _s2,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
 
@@ -764,11 +837,19 @@ fn per_person_removes_expired_and_does_not_count_them(factory: &dyn StoreFactory
         .per_person(Some(2));
     let sessions = with_clock(raw.clone(), limits, &now);
 
-    let (p1, s1) = sessions
+    let Issued {
+        token: p1,
+        session: s1,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     now.store(START + 50, Ordering::SeqCst);
-    let (p2, _s2) = sessions
+    let Issued {
+        token: p2,
+        session: _s2,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
 
@@ -777,9 +858,11 @@ fn per_person_removes_expired_and_does_not_count_them(factory: &dyn StoreFactory
     now.store(START + 90, Ordering::SeqCst);
     assert!(matches!(sessions.check(&p1).unwrap(), Checked::Stands(_)));
     now.store(START + 100, Ordering::SeqCst);
-    let (p3, _s3) = sessions
+    let third = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
+    assert!(third.ended.is_empty(), "what ran out ended by itself");
+    let p3 = third.token;
     assert!(matches!(sessions.check(&p2).unwrap(), Checked::Stands(_)));
     assert!(matches!(sessions.check(&p3).unwrap(), Checked::Stands(_)));
     assert_eq!(raw.get(&s1.id).unwrap(), None);
@@ -796,16 +879,32 @@ fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
         .idle_s(Some(100));
     let sessions = with_clock(table.clone(), limits, &now);
 
-    let (tok_fixed, s_fixed) = sessions
+    let Issued {
+        token: tok_fixed,
+        session: s_fixed,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
-    let (_tok_idle, s_idle) = sessions
+    let Issued {
+        token: _tok_idle,
+        session: s_idle,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
-    let (tok_mem, s_mem) = sessions
+    let Issued {
+        token: tok_mem,
+        session: s_mem,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
-    let (tok_gone, s_gone) = sessions
+    let Issued {
+        token: tok_gone,
+        session: s_gone,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
 
@@ -875,7 +974,11 @@ fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
             .per_person(None),
         &now2,
     );
-    let (_t_exp, s_exp) = sessions2
+    let Issued {
+        token: _t_exp,
+        session: s_exp,
+        ..
+    } = sessions2
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
 
@@ -889,7 +992,7 @@ fn sweep_removes_expired_forgets_process_state_and_runs_hourly_on_issue(
     // After 1 hour passes, a failing sweep does not fail issue.
     now2.store(START + 3600, Ordering::SeqCst);
     table2.fail_sweeps.store(true, Ordering::SeqCst);
-    let (tok_ok, _) = sessions2
+    let Issued { token: tok_ok, .. } = sessions2
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     assert!(matches!(
@@ -921,8 +1024,14 @@ fn a_new_session_stands_when_the_old_ones_cannot_be_trimmed(
     for broken in [&table.fail_removes, &table.fail_of_account] {
         now.fetch_add(1, Ordering::SeqCst);
         broken.store(true, Ordering::SeqCst);
-        let (token, _) = issue().expect("the session was stored");
+        let issued = issue().expect("the session was stored");
         broken.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            issued.trim_error,
+            Some(SessionError::Unavailable(_))
+        ));
+        assert!(issued.ended.is_empty());
+        let token = issued.token;
         assert!(matches!(
             sessions.check(&token).unwrap(),
             Checked::Stands(_)
@@ -931,7 +1040,10 @@ fn a_new_session_stands_when_the_old_ones_cannot_be_trimmed(
 
         // The next sign-in takes away what was left over.
         now.fetch_add(1, Ordering::SeqCst);
-        issue().unwrap();
+        let next = issue().unwrap();
+        assert_eq!(next.trim_error, None);
+        assert_eq!(next.ended.len(), 2);
+        assert_eq!(next.ended[1].id, issued.session.id);
         assert_eq!(held(), 1);
     }
 }
@@ -1222,7 +1334,11 @@ fn neither_an_imported_nor_an_issued_session_opens_the_others_way(
 ) {
     let now = Arc::new(AtomicI64::new(START));
     let sessions = with_clock(factory.fresh(), SessionLimits::default(), &now);
-    let (issued, session) = sessions
+    let Issued {
+        token: issued,
+        session,
+        ..
+    } = sessions
         .issue(signed_in("ana", &[methods::PASSWORD]))
         .unwrap();
     let (id, secret) = issued.split_once('.').unwrap();
@@ -1261,7 +1377,7 @@ fn an_import_evicts_nothing_and_counts_like_any_session(factory: &dyn StoreFacto
         SessionLimits::default().per_person(Some(1)),
         &now,
     );
-    let (issued, _) = sessions.issue(signed_in("ana", &[methods::TOTP])).unwrap();
+    let Issued { token: issued, .. } = sessions.issue(signed_in("ana", &[methods::TOTP])).unwrap();
     let carry = |token: &str, steps: &[&str]| {
         sessions
             .import(digest(token), signed_in("ana", steps), START, START, None)
@@ -1283,8 +1399,148 @@ fn an_import_evicts_nothing_and_counts_like_any_session(factory: &dyn StoreFacto
     // The next sign-in counts what was carried over.
     carry("fifth", &[]);
     now.store(START + 1, Ordering::SeqCst);
-    let (next, _) = sessions.issue(signed_in("ana", &[])).unwrap();
+    let Issued { token: next, .. } = sessions.issue(signed_in("ana", &[])).unwrap();
     assert!(stands(&sessions, &next) && !stands(&sessions, "fifth"));
+}
+
+fn issue_says_which_sessions_it_ended(factory: &dyn StoreFactory<SessionRecord>) {
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default().per_person(Some(2));
+    let sessions = with_clock(factory.fresh(), limits, &now);
+    let who = || signed_in("ana", &[methods::PASSWORD]);
+    let first = sessions.issue(who()).unwrap();
+    let second = sessions.issue(who()).unwrap();
+    // Programs are counted apart, so one ends nothing.
+    let program = sessions.issue(who().program(true)).unwrap();
+    for issued in [&first, &second, &program] {
+        assert!(issued.ended.is_empty());
+        assert_eq!(issued.trim_error, None);
+    }
+    // Issued in one second, and each says which was first.
+    assert_eq!(first.session.issued, second.session.issued);
+    assert!(first.session.order.unwrap() < second.session.order.unwrap());
+
+    now.store(START + 1, Ordering::SeqCst);
+    let third = sessions.issue(who()).unwrap();
+    assert_eq!(third.ended, std::slice::from_ref(&first.session));
+    assert_eq!(third.trim_error, None);
+    let secret = third.token.split_once('.').unwrap().1;
+    assert!(!format!("{third:?}").contains(secret));
+
+    let Checked::Stands(standing) = sessions.check(&third.token).unwrap() else {
+        panic!("expected a standing session");
+    };
+    assert_eq!(standing.name(), "Name of ana");
+    assert_eq!(standing.issued(), START + 1);
+}
+
+fn a_shorter_lifetime_reaches_sessions_already_issued(factory: &dyn StoreFactory<SessionRecord>) {
+    let table = factory.fresh();
+    let now = Arc::new(AtomicI64::new(START));
+    let of = |lasts| {
+        let limits = SessionLimits::default().lasts_s(Some(lasts));
+        with_clock(table.clone(), limits, &now)
+    };
+    let ends = |sessions: &Sessions, token: &str| match sessions.check(token).unwrap() {
+        Checked::Stands(standing) => standing.ends(),
+        Checked::Gone => None,
+    };
+    let (long, longer, short) = (of(1_000), of(10_000), of(100));
+    let who = || signed_in("ana", &[methods::PASSWORD]);
+    let old = long.issue(who()).unwrap();
+    assert_eq!(old.session.until, Some(START + 1_000));
+    let endless = with_clock(
+        table.clone(),
+        SessionLimits::default().lasts_s(None).idle_s(Some(10_000)),
+        &now,
+    );
+    let unbounded = endless.issue(signed_in("ben", &[])).unwrap();
+    assert_eq!(unbounded.session.until, None);
+    let carried = "carried-0123456789abcdef0123456789";
+    long.import(digest(carried), signed_in("cy", &[]), START, START, None)
+        .unwrap();
+
+    now.store(START + 99, Ordering::SeqCst);
+    assert_eq!(ends(&short, &old.token), Some(START + 100));
+    assert_eq!(ends(&short, &unbounded.token), Some(START + 100));
+    assert_eq!(short.list("ana").unwrap()[0].until, Some(START + 100));
+    let again = short.import(digest(carried), signed_in("cy", &[]), START, START, None);
+    assert_eq!(again.unwrap().until, Some(START + 100));
+    assert!(short.gone(&[&old.session.id]).unwrap().is_empty());
+
+    now.store(START + 100, Ordering::SeqCst);
+    assert_eq!(ends(&short, &old.token), None);
+    assert!(matches!(
+        short.standing(&old.session.id).unwrap(),
+        Checked::Gone
+    ));
+    assert!(short.list("ana").unwrap().is_empty());
+    assert_eq!(short.gone(&[&old.session.id]).unwrap(), [&old.session.id]);
+    short.touch(&old.session.id, "ana").unwrap();
+    assert_eq!(long.list("ana").unwrap()[0].seen, START, "not touched");
+
+    // The end recorded is not rewritten, and a longer lifetime does not pass it.
+    assert_eq!(ends(&longer, &old.token), Some(START + 1_000));
+    assert_eq!(longer.list("ana").unwrap()[0].until, Some(START + 1_000));
+    assert_eq!(short.sweep().unwrap(), 3);
+    assert_eq!(ends(&long, &old.token), None);
+
+    // What the shorter lifetime ran out is not among those a sign-in ended.
+    now.store(START, Ordering::SeqCst);
+    let old = long.issue(who()).unwrap();
+    now.store(START + 100, Ordering::SeqCst);
+    let one = SessionLimits::default()
+        .lasts_s(Some(100))
+        .per_person(Some(1));
+    let next = with_clock(table.clone(), one, &now).issue(who()).unwrap();
+    assert!(next.ended.is_empty());
+    assert_eq!(table.get(&old.session.id).unwrap(), None);
+    now.store(START + 999, Ordering::SeqCst);
+    assert_eq!(ends(&longer, &old.token), None, "removed");
+}
+
+fn gone_names_the_sessions_that_no_longer_stand(factory: &dyn StoreFactory<SessionRecord>) {
+    let table = Arc::new(CountingTable::new(factory.fresh()));
+    let now = Arc::new(AtomicI64::new(START));
+    let limits = SessionLimits::default()
+        .lasts_s(Some(1_000))
+        .idle_s(Some(100));
+    let sessions = with_clock(table.clone(), limits, &now);
+    let issue = |person| sessions.issue(signed_in(person, &[])).unwrap();
+    let kept = issue("ana");
+    let ended = issue("ana");
+    let idle = issue("ben");
+    assert!(sessions.end(&ended.token).unwrap());
+
+    now.store(START + 60, Ordering::SeqCst);
+    assert!(matches!(
+        sessions.check(&kept.token).unwrap(),
+        Checked::Stands(_)
+    ));
+    // Asking is not a use: `idle` runs out all the same.
+    let both = [&kept.session.id, &idle.session.id];
+    assert!(sessions.gone(&both).unwrap().is_empty());
+
+    now.store(START + 110, Ordering::SeqCst);
+    let ids = [
+        kept.session.id.as_str(),
+        &ended.session.id,
+        "nobody",
+        &idle.session.id,
+        &ended.session.id,
+    ];
+    let (reads, writes) = (table.loads(), table.writes());
+    assert_eq!(sessions.gone(&ids).unwrap(), ids[1..]);
+    assert_eq!(table.loads() - reads, 1, "one read of the table");
+    assert_eq!(table.writes(), writes);
+
+    table.fail_reads.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        sessions.gone(&ids),
+        Err(SessionError::Unavailable(_))
+    ));
+    let none: [&str; 0] = [];
+    assert!(sessions.gone(&none).unwrap().is_empty());
 }
 
 /// Every test over the tables `$make` makes, each with the attributes given.
@@ -1312,6 +1568,9 @@ macro_rules! session_tests {
             a_digest_imported_again_answers_the_session_it_has,
             neither_an_imported_nor_an_issued_session_opens_the_others_way,
             an_import_evicts_nothing_and_counts_like_any_session,
+            issue_says_which_sessions_it_ended,
+            a_shorter_lifetime_reaches_sessions_already_issued,
+            gone_names_the_sessions_that_no_longer_stand,
         }
     };
     (@each $attrs:tt $make:expr; $($name:ident),* $(,)?) => {
@@ -1327,7 +1586,36 @@ macro_rules! session_tests {
 }
 
 mod memory {
+    use coqui_access_kit::{MemoryTable, Snapshot, SourceError};
+
+    use super::*;
+
     session_tests!([] super::MemoryFactory);
+
+    /// A table that holds each of its records twice.
+    struct Twice(MemoryTable<SessionRecord>);
+
+    impl Table<SessionRecord> for Twice {
+        fn load(&self) -> Result<Snapshot<SessionRecord>, SourceError> {
+            let mut snapshot = self.0.load()?;
+            snapshot.records.extend(snapshot.records.clone());
+            Ok(snapshot)
+        }
+
+        fn put_new(&self, record: SessionRecord) -> Result<(), SourceError> {
+            self.0.put_new(record)
+        }
+    }
+
+    #[test]
+    fn two_records_of_one_id_stand_for_nobody() {
+        let table = Arc::new(Twice(MemoryTable::new()));
+        let sessions = Sessions::new(table, SessionLimits::default()).unwrap();
+        let issued = sessions.issue(signed_in("ana", &[])).unwrap();
+        assert!(sessions.check(&issued.token).is_err());
+        let ids = [&issued.session.id];
+        assert_eq!(sessions.gone(&ids).unwrap(), ids);
+    }
 }
 
 #[cfg(feature = "db-sqlite")]
@@ -1446,7 +1734,7 @@ mod db {
 
         // One issued in the same second as the two written before passes the bound: one of
         // those goes, never the new one.
-        let (token, _) = sessions
+        let Issued { token, .. } = sessions
             .issue(signed_in("ana", &[methods::PASSWORD]))
             .unwrap();
         assert!(matches!(
@@ -1463,10 +1751,12 @@ mod db {
         let now = Arc::new(AtomicI64::new(START));
         let sessions = with_clock(table.clone(), SessionLimits::default(), &now);
 
-        let (tok_good, _) = sessions
+        let Issued {
+            token: tok_good, ..
+        } = sessions
             .issue(signed_in("ana", &[methods::PASSWORD]))
             .unwrap();
-        let (tok_bob, _) = sessions
+        let Issued { token: tok_bob, .. } = sessions
             .issue(signed_in("bob", &[methods::PASSWORD]))
             .unwrap();
 
@@ -1496,6 +1786,13 @@ mod db {
             sessions.check(&tok_good).unwrap(),
             Checked::Stands(_)
         ));
+
+        assert_eq!(
+            sessions
+                .gone(&["bad-ana", tok_good.split('.').next().unwrap()])
+                .unwrap(),
+            ["bad-ana"]
+        );
 
         // end_all(Every) takes ana's unreadable record too, leaving bob's intact.
         assert_eq!(sessions.end_all("ana", Which::Every).unwrap(), 2);

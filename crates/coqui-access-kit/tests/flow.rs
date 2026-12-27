@@ -15,7 +15,7 @@ use coqui_access::{
 use coqui_access_kit::flow::{
     Flow, FlowError, FlowLimits, Found, Marks, Next, OtherPerson, SignedIn, Tried, WaitingRecord,
 };
-use coqui_access_kit::session::{Checked, SessionLimits, SessionRecord, Sessions};
+use coqui_access_kit::session::{Checked, Issued, SessionLimits, SessionRecord, Sessions};
 use coqui_access_kit::{
     MemoryTable, Snapshot, SourceError, Table, Throttle, ThrottleLimits, UpdateOne, secret,
 };
@@ -169,7 +169,11 @@ fn step_in_order_one_two_and_three_steps(factory: &dyn StoreFactory<WaitingRecor
     };
     assert_eq!(note, Value::null());
     assert!(table.load().unwrap().records.is_empty());
-    let (sess_tok, sess) = sessions.issue(who).unwrap();
+    let Issued {
+        token: sess_tok,
+        session: sess,
+        ..
+    } = sessions.issue(who).unwrap();
     assert_eq!(sess.signed_in.steps.len(), 1);
     assert!(matches!(
         sessions.check(&sess_tok).unwrap(),
@@ -236,7 +240,7 @@ fn step_in_order_one_two_and_three_steps(factory: &dyn StoreFactory<WaitingRecor
     };
     assert_eq!(who.steps.len(), 2);
     assert_eq!(who.marks.code_made, Some(1_600_000_000));
-    let (_, sess2) = sessions.issue(who).unwrap();
+    let Issued { session: sess2, .. } = sessions.issue(who).unwrap();
     assert_eq!(sess2.signed_in.steps.len(), 2);
 
     // 3. Three steps needed, with custom lasts_s on the first step.

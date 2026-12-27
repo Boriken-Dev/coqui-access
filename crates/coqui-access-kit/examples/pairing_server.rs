@@ -28,7 +28,9 @@ use coqui_access_kit::MemoryTable;
 use coqui_access_kit::pairing::{
     About, Approver, PairingError, PairingLimits, Pairings, Polled, Request,
 };
-use coqui_access_kit::session::{Checked, SessionLimits, Sessions, SignedIn, StandingSession};
+use coqui_access_kit::session::{
+    Checked, Issued, SessionLimits, Sessions, SignedIn, StandingSession,
+};
 use guatiao_serde::{Presentation, Walked, from_deserializer};
 use serde_json::{Value as Json, json};
 
@@ -83,7 +85,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         provider: None,
         person: Some("ana".into()),
     };
-    let (session, _) = host.sessions.issue(SignedIn::new("ana", vec![password]))?;
+    let Issued { token: session, .. } =
+        host.sessions.issue(SignedIn::new("ana", vec![password]))?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -239,7 +242,11 @@ fn route(host: &Host, call: &Call, from: IpAddr) -> Answer {
             match pairings.poll(token, &host.sessions).map_err(failed)? {
                 // A device gets a session of the host's own, never the approval.
                 Polled::Approved(approved) => {
-                    let (session, issued) = host
+                    let Issued {
+                        token: session,
+                        session: issued,
+                        ..
+                    } = host
                         .sessions
                         .issue(approved.signed_in)
                         .map_err(|error| (500, error.to_string()))?;

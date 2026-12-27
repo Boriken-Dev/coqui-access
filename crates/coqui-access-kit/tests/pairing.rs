@@ -14,7 +14,7 @@ use coqui_access_kit::pairing::{
     PairingError, PairingLimits, PairingRecord, Pairings, Polled, Request, Stands, State,
 };
 use coqui_access_kit::session::{
-    Checked, SessionLimits, SessionRecord, Sessions, SignedIn, StandingSession, Which,
+    Checked, Issued, SessionLimits, SessionRecord, Sessions, SignedIn, StandingSession, Which,
 };
 use coqui_access_kit::{Keyed, MemoryTable, Table};
 use guatiao_serde::{Presentation, Walked};
@@ -161,7 +161,7 @@ fn password(person: &str) -> SignedIn {
 }
 
 fn standing(sessions: &Sessions, who: SignedIn) -> StandingSession {
-    let (token, _) = sessions.issue(who).unwrap();
+    let Issued { token, .. } = sessions.issue(who).unwrap();
     match sessions.check(&token).unwrap() {
         Checked::Stands(session) => session,
         Checked::Gone => panic!("a session just issued stands"),
@@ -243,7 +243,9 @@ fn a_device_asks_and_a_person_approves(factory: &dyn StoreFactory<PairingRecord>
     assert_eq!(rig.poll(&asked), Polled::Gone);
     assert_eq!(state(&rig, &ana, &request.id), Some(State::Fetched));
 
-    let (_, issued) = sessions.issue(approved.signed_in).unwrap();
+    let Issued {
+        session: issued, ..
+    } = sessions.issue(approved.signed_in).unwrap();
     assert!(rig.pairings.signed_in(&asked.token, &issued.id).unwrap());
     assert!(!rig.pairings.signed_in(&asked.token, &issued.id).unwrap());
     assert_eq!(state(&rig, &ana, &request.id), Some(State::SignedIn));
@@ -1031,7 +1033,7 @@ fn a_credential_change_ends_the_devices_it_approved(factory: &dyn StoreFactory<P
         Which::Passkey(Some("credential")),
         Which::Code,
     ] {
-        let (token, _) = sessions.issue(approval.signed_in.clone()).unwrap();
+        let Issued { token, .. } = sessions.issue(approval.signed_in.clone()).unwrap();
         sessions.end_all("ana", which).unwrap();
         assert!(
             matches!(sessions.check(&token).unwrap(), Checked::Gone),
@@ -1039,7 +1041,11 @@ fn a_credential_change_ends_the_devices_it_approved(factory: &dyn StoreFactory<P
         );
     }
     // The one kept by name stays.
-    let (token, kept) = sessions.issue(approval.signed_in).unwrap();
+    let Issued {
+        token,
+        session: kept,
+        ..
+    } = sessions.issue(approval.signed_in).unwrap();
     sessions.end_all("ana", Which::EveryBut(&kept.id)).unwrap();
     assert!(matches!(
         sessions.check(&token).unwrap(),

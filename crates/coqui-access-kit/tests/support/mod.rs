@@ -23,6 +23,7 @@ impl<R: Keyed + Clone + Send + 'static> StoreFactory<R> for MemoryFactory {
 pub struct CountingTable<R> {
     inner: Arc<dyn Table<R>>,
     writes: AtomicUsize,
+    loads: AtomicUsize,
     pub refuse_writes: AtomicBool,
     pub fail_put_new: AtomicBool,
     pub fail_removes: AtomicBool,
@@ -38,6 +39,7 @@ impl<R> CountingTable<R> {
         Self {
             inner,
             writes: AtomicUsize::new(0),
+            loads: AtomicUsize::new(0),
             refuse_writes: AtomicBool::new(false),
             fail_put_new: AtomicBool::new(false),
             fail_removes: AtomicBool::new(false),
@@ -50,6 +52,11 @@ impl<R> CountingTable<R> {
 
     pub fn writes(&self) -> usize {
         self.writes.load(Ordering::SeqCst)
+    }
+
+    /// How often the whole table was read.
+    pub fn loads(&self) -> usize {
+        self.loads.load(Ordering::SeqCst)
     }
 
     fn check_read(&self) -> Result<(), SourceError> {
@@ -75,6 +82,7 @@ impl<R> CountingTable<R> {
 impl<R: Keyed + Clone + Send + 'static> Table<R> for CountingTable<R> {
     fn load(&self) -> Result<Snapshot<R>, SourceError> {
         self.check_read()?;
+        self.loads.fetch_add(1, Ordering::SeqCst);
         self.inner.load()
     }
 
