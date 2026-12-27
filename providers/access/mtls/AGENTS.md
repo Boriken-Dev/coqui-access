@@ -22,7 +22,7 @@ pub enum TrustMode { Pinned /* default */, Ca, PinnedOrCa }    // coqui_builder:
 pub fn default_account() -> Vec<Pick>;                        // empty: a CA-trusted certificate is answered by its claims
 pub fn default_waiting_limits() -> coqui_peer::WaitingLimits;   // per_source 1, total 16, rerecord 60 s
 pub const DEFAULT_WAITING_PER_SOURCE: usize = 1;  pub const DEFAULT_WAITING_TOTAL: usize = 16;  pub const DEFAULT_WAITING_RERECORD: Duration = 60 s;
-pub struct PeerRecord { pub id, pub name, pub certificate: Option<PeerId>, pub pins: Vec<Pin>,
+pub struct PeerRecord { pub id, pub name, pub certificate: Option<String>, pub pins: Vec<Pin>,
     pub email: Option<String>, pub groups: Vec<String>, pub disabled: bool, pub made_unix: Option<i64>,
     pub owner: Option<String> }
                                           // non_exhaustive; Keyed by name (`account()` returns `owner` else `name`); Debug redacts
@@ -96,13 +96,13 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
 - An IP address a certificate carries as a DNS name counts as an IP name, both for an `ip:`
   SAN glob (`CaPolicy::ip_in_dns`) and for a `san.ip` pick (`Pick::ip_in_dns`), each on by
   default and compared in one spelling (IPv6 compressed, IPv4-mapped as IPv4).
-- Records hold pins two ways. `certificate` (optional) is one fingerprint as `PeerId`
-  (`#[map(as_text)]`): written canonical (`sha256:<hex>`), read in any spelling coqui-peer-tls
-  reads, and the only form files written before pins existed use. `pins` (skipped when empty) lists
+- Records hold pins two ways. `certificate` (optional) is one fingerprint as text, in any spelling
+  coqui-peer-tls reads; what the provider writes is canonical (`sha256:<hex>`), and a record
+  rewritten keeps the spelling it had. `pins` (skipped when empty) lists
   more, each naming its kind: `{ kind = "fingerprint", value = "sha256:<hex>" }` or
   `{ kind = "key", value = "sha256:<hex of the SubjectPublicKeyInfo>" }`. Both together are what
-  the account is known by. A pin that is not valid fails the read. `Unaccepted` is keyed by the
-  canonical text.
+  the account is known by. A `certificate` or a pin that is not valid sets that record aside (below).
+  `Unaccepted` is keyed by the canonical text.
 - Waiting list: coqui-peer's `WaitingQueue` decides, under `waiting_limits`. A source is an
   IPv4 address (IPv4-mapped included) or an IPv6 /64, and an unknown address is one shared
   source; a source holds `per_source` entries (past it the newcomer is not written down), the list holds `total`
@@ -136,10 +136,10 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
 ## A record that cannot be read or used
 
 A table that reads record by record (a `DbTable`, sealed or not) may hold a record it cannot read or open (sealed under a key
-no longer given, say), and any table one that reads and is wrong: a pin cut short, no pin or too many, a name,
-an id or a pin another peer has.
+no longer given, say), and any table one that reads and is wrong: a `certificate` that is no SHA-256 fingerprint, a pin
+cut short, no pin or too many, a name, an id or a pin another peer has.
 It closes its own account and no other, at start-up and while running; those that share are all closed. More than the most
-records, or a file that does not parse (a `certificate` in it that is no fingerprint included), is an error for all. The provider never answers "no such account" for such a record:
+records, or a file that does not parse, is an error for all. The provider never answers "no such account" for such a record:
 
 - `accounts()` lists it under its key (the peer's name) as `AccountInfo::unreadable_at`: `unreadable: Some(true)`, `id` the same
   key, and its `owner`.

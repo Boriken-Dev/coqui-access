@@ -118,7 +118,8 @@ two ship:
 
 - **A per-user file**, `AuthorizedFile`, in the manner of `~/.ssh/authorized_keys`.
 - **A global table**, `TablePins`, over any table of `{ name, pin }`; `coqui-access-mtls` is also a
-  source over its own records.
+  source over its own records. A line that is not a pin closes its own account and no other: a host lists
+  such lines, with why, by `set_aside`.
 
 A consumer can implement `PinSource` itself.
 

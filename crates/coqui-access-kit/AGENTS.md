@@ -177,7 +177,11 @@ pub enum PinCheck { Holds, Absent, Refused(String) }     // non_exhaustive
 pub trait PinSource: Send + Sync { fn check(&self, person: &Person, pins: &PinSet) -> Result<PinCheck, ProviderError>; }
 pub fn pin_matches(text: &str, wanted: &PinSet) -> Option<bool>;   // None: not a pin line
 pub struct AccountPin { pub name: String, pub pin: String }        // non_exhaustive; Keyed; Debug redacted
-pub struct TablePins;   // PinSource over a Table<AccountPin>: TablePins::new(Arc<dyn Table<AccountPin>>) -> Result<Self, SourceError>
+pub struct TablePins;   // PinSource over a Table<AccountPin>
+impl TablePins {
+    pub fn new(table: Arc<dyn Table<AccountPin>>) -> Result<Self, SourceError>;   // Err: the table cannot be read
+    pub fn set_aside(&self) -> Result<Vec<SetAside<AccountPin>>, SourceError>;    // the lines read that are not pins, with why
+}
 // pins::authorized
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;  pub const MAX_PIN_LINES: usize = 1024;
 pub enum FileRead { Text(String), Missing }               // non_exhaustive
@@ -216,8 +220,11 @@ pub struct AuthorizedFile;   // AuthorizedFile::new(path_template) -> Result<Sel
   the thread stays stuck until the file system answers; one read waits per account (a hung home stops that account only), at most `max_waiting` (8) in all per
   reader, before further reads are refused unseen; the place is given back by a drop guard, even on a panic. A directory above the file swapped by its owner
   between the walk and the open is the gap no portable call closes.
-- `TablePins` answers `Err` (could not find out), never `Absent`, for a person who holds none of the pins read while a pin
-  of theirs cannot be read (its key, the name, a newline and the pin, names them). Another person's unreadable pin is nothing to it.
+- `TablePins` judges each line alone. A line whose text is not a pin (`pin_matches` is `None`), or that the table cannot
+  read (its key, the name, a newline and the pin, names the person), matches nothing and is a lost pin of that person:
+  `check` answers `Holds` when another of their lines has a pin presented and `Err` (could not find out), never `Absent`,
+  otherwise. Another person's lines are nothing to it. `set_aside` lists the lines that are not pins; one the table could
+  not read is not among them. The same pin on two lines is held.
 - `MtlsAccounts` implements `PinSource` over its own records (`coqui-access-mtls`).
 
 ## Record limits (`coqui_access_kit::record`; `RecordLimits` re-exported at the root)
@@ -743,7 +750,10 @@ pub struct Marks { pub password_at: Option<i64>, pub certificate: Option<String>
                    pub passkey: Option<String>, pub code_made: Option<i64>, pub origin: Option<String> }   // Default, ToValue, FromValue, Schema, non_exhaustive; builders
 pub struct SignedIn { pub person: String, pub name: String, pub steps: Vec<Factor>, pub marks: Marks, pub program: bool }
     // ToValue, FromValue, Schema, non_exhaustive; SignedIn::new(person, steps), .name(..), .marks(..), .program(bool)
-pub struct Session { pub id: String, pub signed_in: SignedIn, pub issued: i64, pub seen: i64, pub until: Option<i64> }
+pub struct Session { pub id: String, pub signed_in: SignedIn, pub issued: i64, pub seen: i64, pub until: Option<i64>,
+                     pub order: Option<i64> }   // Debug, Clone, PartialEq, Eq
+pub struct Issued { pub token: String, pub session: Session, pub ended: Vec<Session>, pub trim_error: Option<SessionError> }
+    // non_exhaustive, Clone; Debug hides the token
 pub struct SessionRecord;               // Keyed (account() Some(&signed_in.person)), ToValue, FromValue, Schema; Debug hides secret_hash
 pub enum SessionError { Unavailable(String), Refused(String) }   // Error
 pub enum Which<'a> { Every, EveryBut(&'a str), Password, Certificate { keep: Option<&'a str> }, Passkey(Option<&'a str>), Code }
@@ -751,6 +761,7 @@ pub enum Which<'a> { Every, EveryBut(&'a str), Password, Certificate { keep: Opt
 pub struct StandingSession;             // Clone; Debug hides person and marks
 impl StandingSession {
     pub fn person(&self) -> &str; pub fn id(&self) -> &str; pub fn steps(&self) -> &[Factor];
+    pub fn name(&self) -> &str; pub fn issued(&self) -> i64;
     pub fn marks(&self) -> &Marks; pub fn ends(&self) -> Option<i64>;
     pub fn resume(&self, person: Person) -> SignInContext;
     pub fn password_within(&self, secs: u64) -> bool;
@@ -760,7 +771,7 @@ pub struct Sessions;
 impl Sessions {
     pub fn new(table: Arc<dyn Table<SessionRecord>>, limits: SessionLimits) -> Result<Self, SessionError>;
     pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
-    pub fn issue(&self, who: SignedIn) -> Result<(String, Session), SessionError>;
+    pub fn issue(&self, who: SignedIn) -> Result<Issued, SessionError>;
     pub fn import(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, seen: i64, until: Option<i64>) -> Result<Session, SessionError>;
     pub fn import_record(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, seen: i64, until: Option<i64>) -> Result<SessionRecord, SessionError>;
     pub fn check(&self, token: &str) -> Result<Checked, SessionError>;
@@ -768,6 +779,7 @@ impl Sessions {
     pub fn touch(&self, id: &str, person: &str) -> Result<(), SessionError>;
     pub fn sweep(&self) -> Result<usize, SessionError>;
     pub fn list(&self, person: &str) -> Result<Vec<Session>, SessionError>;
+    pub fn gone<'a, I: AsRef<str>>(&self, ids: &'a [I]) -> Result<Vec<&'a str>, SessionError>;
     pub fn end(&self, token: &str) -> Result<bool, SessionError>;
     pub fn end_id(&self, person: &str, id: &str) -> Result<bool, SessionError>;
     pub fn end_all(&self, person: &str, which: Which<'_>) -> Result<usize, SessionError>;
@@ -814,11 +826,23 @@ impl Sessions {
 - `issue` stores the new session first, then removes expired sessions of `person` and evicts
   the oldest unused live sessions of the same `program` kind past `per_person` (programs and
   pages counted apart; of those last used in one second the first issued goes first, a record
-  written before the order stamp was before any that has one). What cannot be removed then does not fail the sign-in and goes at the
-  next one. `issue` also calls `sweep` at most once an hour in the process and
+  written before the order stamp was before any that has one). `Issued::ended` holds those evicted, in that order, and not
+  those that had run out by themselves. **A trim that fails does not fail the sign-in** (the session is stored by then:
+  an error would leave one that stands and nobody holds); it is told in `Issued::trim_error`, `ended` holds what did go,
+  and the next `issue` tries again. `issue` also calls `sweep` at most once an hour in the process and
   ignores a sweep failure. `sweep` removes expired records (judged with the process's latest
   use) in one `Table::remove_where` write, forgets them in memory, and forgets in-memory
   entries no longer in the table.
+- `Session::order` and `issued` are the order of issue: of two sessions of one second the later issued has the greater
+  `order`; `None` (a record written without it) comes before any that has one.
+- **The lifetime set now bounds every session**: each ends at the earlier of its recorded end and `issued + lasts_s`, in
+  `check`, `standing`, `list`, `gone`, `touch`, `sweep`, the trim and the `until` answered. A longer `lasts_s` lengthens
+  none past its recorded end. The record is not rewritten, so setting the lifetime back gives a session not yet removed
+  its recorded end again.
+- **`gone(ids)` is for a host that holds streams open**: the ids, of those given and in their order, that no longer stand,
+  from one `Table::load` (none for no ids); it writes nothing and counts as no use. An id whose record is unreadable, or
+  that two records have, is among them: nothing says it stands, though `check` of its token stays `Unavailable`. A table
+  that cannot be read is `Unavailable`.
 - Records whose `issued` or `seen` is more than 60 s ahead of the clock are `Gone`;
   `password_within` is `false` for a future `password_at`. `Which` matches the recorded
   `steps` (`Certificate { keep }` and `Passkey(Some)` narrow by `marks`). A session with an

@@ -191,7 +191,7 @@ fn first_step(
     };
     match gate.flow.settle(step, &decision)? {
         Next::Complete { who, note: _ } => {
-            let (token, _session) = gate.sessions.issue(who)?;
+            let token = gate.sessions.issue(who)?.token;
             let lasts = Duration::from_secs(SessionLimits::DEFAULT.lasts_s.unwrap_or(0));
             Ok(StepOutcome::SignedIn(
                 gate.session_cookie.set(&token, lasts),
@@ -302,7 +302,7 @@ fn later_step(
         };
         match gate.flow.settle(step, &decision)? {
             Next::Complete { who, note: _ } => {
-                let (session_token, _session) = gate.sessions.issue(who)?;
+                let session_token = gate.sessions.issue(who)?.token;
                 let lasts = Duration::from_secs(SessionLimits::DEFAULT.lasts_s.unwrap_or(0));
                 return Ok(StepOutcome::SignedIn(
                     gate.session_cookie.set(&session_token, lasts),
@@ -348,6 +348,14 @@ Once `decide` returns `complete: true`, the consumer records the standing sessio
 > but another process sharing the table—or the same process after a restart—ends it at
 > `idle_s`. Call `touch` off the request thread so requests never wait on a table write.
 
+> **A host that holds streams open closes those of sessions that ended.** `Sessions::issue` answers, in
+> `Issued::ended`, the sessions `per_person` ended to make room for the new one; `Sessions::gone(ids)` says
+> which of the ids the host holds streams for no longer stand, for any reason, in one read of the table.
+> `Issued::trim_error` is set when older sessions could not be removed: the sign-in stands all the same.
+
+> **A shorter `lasts_s` reaches sessions already issued**: each ends at the earlier of its recorded end and
+> its issue plus the lifetime now set. A longer one lengthens none past the end it was recorded with.
+
 > **A certificate is checked again only as it was accepted.** A certificate step passes by a pin
 > of its fingerprint, a pin of its public key, or a certificate authority. A host that checks a
 > session again by asking its directory about the fingerprint alone (after a restart, say) can
@@ -392,7 +400,7 @@ fn after_sign_in(
     let signed_in = SignedIn::new(&person.id, steps)
         .name(&person.name)
         .marks(marks);
-    let (token, _session) = sessions.issue(signed_in)?;
+    let token = sessions.issue(signed_in)?.token;
     let lasts = Duration::from_secs(SessionLimits::DEFAULT.lasts_s.unwrap_or(0));
     Ok(cookie.set(&token, lasts))
 }

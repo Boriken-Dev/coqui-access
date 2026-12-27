@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   an `AccessChange`, naming the `DbTable` of each record; all of it is written or none, with the checks and limits of a
   single `DbTable` write, and each kind that changed moves its revision once. `session::Sessions::import_record` answers
   the record `import` would add, so sessions carried over join such a change.
+- **`session::Sessions::gone(ids)`: of these session ids, the ones that no longer stand**, from one read of the table,
+  for a host that closes the streams of ended sessions. `StandingSession` gains `name()` and `issued()`, and `Session`
+  its order of issue, `order`.
+- **`pins::TablePins::set_aside`: the lines of a pin table that are not pins**, with why.
 - **`Reloading::checked` and `RecordChecks`: a table's records judged one by one.** `RecordChecks::new(max, own)` says what
   each record must be by itself, `unshared(reason, values)` what no two may have in common. A record that fails is set aside:
   its key joins `Records::unreadable`, the record and a fixed text saying why are in `Records::set_aside` (`SetAside`), and
@@ -282,6 +286,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`session::Sessions::issue` answers an `Issued`, not `(token, session)`** (breaking): `token`, `session`, `ended` (the
+  sessions `per_person` ended to make room) and `trim_error`. A failure to remove older sessions was dropped; it is now
+  told there, beside a sign-in that stands all the same.
+- **`session::Session` has a new field, `order`** (breaking for a caller that builds or takes one apart whole).
+- **A shorter `lasts_s` reaches sessions already issued** (breaking): a session ends at the earlier of its recorded end and
+  its issue plus the lifetime now set, wherever its end is read, listed or swept. A longer one still lengthens none past
+  the end it was recorded with.
+- **A line of a `TablePins` table that is not a pin closes its own account**, where it refused the whole table
+  (`TablePins::new` no longer fails for one). Its account hears an error, never "absent", for a pin its other lines do
+  not hold.
+- **`coqui_access_mtls::PeerRecord::certificate` is text (`Option<String>`), not `Option<PeerId>`** (breaking): parse it to
+  compare. A certificate that is no SHA-256 fingerprint sets its record aside, as a bad pin does, where it made the whole
+  file unreadable. A hand-written spelling is kept when the record is written again.
 - **One bad record closes its own account, not everybody's**, in the password, key, one-time code, passkey and certificate
   providers. A record that reads and fails the provider's check (a damaged hash, a name too long) refused the whole table, at
   start-up and while running, and nobody signed in. It is now held and unreadable, as one that does not decode is: listed by
