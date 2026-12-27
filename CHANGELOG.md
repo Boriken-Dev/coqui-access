@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`coqui_access`, a Dart package for the device's side of pairing** (`bindings/dart/coqui_access`): a television shows a
   code and waits to be approved, a telephone takes a scanned offer, over requests the application sends. Plain Dart, no
   native library, VM and web. `crates/coqui-access-kit/examples/pairing_server.rs` is a host for it on 127.0.0.1.
+- **`db::AccessTables::change`: records of several kinds in one transaction.** A closure reads, puts and removes through
+  an `AccessChange`, naming the `DbTable` of each record; all of it is written or none, with the checks and limits of a
+  single `DbTable` write, and each kind that changed moves its revision once. `session::Sessions::import_record` answers
+  the record `import` would add, so sessions carried over join such a change.
 - **`Reloading::checked` and `RecordChecks`: a table's records judged one by one.** `RecordChecks::new(max, own)` says what
   each record must be by itself, `unshared(reason, values)` what no two may have in common. A record that fails is set aside:
   its key joins `Records::unreadable`, the record and a fixed text saying why are in `Records::set_aside` (`SetAside`), and

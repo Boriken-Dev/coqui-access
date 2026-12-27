@@ -469,6 +469,14 @@ impl AccessTables {
     pub fn new(store: Arc<coqui_db::records::Store>, names: TableNames) -> Self;
     pub fn table<T>(&self, kind: &'static str) -> DbTable<T>;
     pub fn remove_account(&self, known_as: &[&str]) -> Result<Removed, SourceError>;
+    pub fn change<R>(&self, work: impl FnMut(&mut AccessChange<'_, '_>) -> Result<R, SourceError>) -> Result<R, SourceError>;
+}
+pub struct AccessChange<'a, 'tx>;                                       // one write transaction; Debug: the kinds changed
+impl AccessChange<'_, '_> {                                             // T as for Table<T> of DbTable<T>
+    pub fn get<T>(&mut self, table: &DbTable<T>, key: &str) -> Result<Option<T>, SourceError>;
+    pub fn put<T>(&mut self, table: &DbTable<T>, record: &T) -> Result<(), SourceError>;
+    pub fn put_new<T>(&mut self, table: &DbTable<T>, record: &T) -> Result<(), SourceError>;
+    pub fn remove<T>(&mut self, table: &DbTable<T>, key: &str) -> Result<bool, SourceError>;
 }
 pub struct Removed { pub kinds: BTreeMap<String, u64> }               // non_exhaustive; total()
 pub struct DbTable<T>;                                                  // Clone; Debug: kind, kinds apart, sealed
@@ -500,6 +508,13 @@ impl<T: Keyed + ToValue + FromValue + Clone + Send> Table<T> for DbTable<T>;
 - `remove_account(known_as)`: every row of every kind whose `account` is one of `known_as` (pass the account's owner, its name and its
   id), and every row with no `account` whose key is (a row written before the column, where the key stood for it), in one
   write transaction; answers the rows taken by kind and moves each such kind's revision. The host lists no kinds.
+- `change(work)`: records of several kinds in one write transaction, all or nothing (an import of accounts, keys and
+  sessions, say). Each method takes the `DbTable` of the record's kind and keeps what that table's own write does: its
+  `apart_from`, its sealing, unreadable rows and `Taken`. A table of another `AccessTables` is `Invalid`. `work` returning
+  `Ok` commits and `Err` writes nothing; a refused operation writes nothing by itself, so `work` that goes on keeps the
+  rest, and `get` sees what `work` wrote. Each kind that changed moves its revision once. `work` may run again from the
+  start when the database gives a transaction up for another writer, and must use the `AccessChange` alone: a table's own
+  methods are outside the transaction.
 - Errors: a database failure is `Unavailable("the database: <coqui-db's message>")`, which never quotes a value.
 
 ## Sign-in throttle (`coqui_access_kit::throttle`; `Throttle`, `ThrottleLimits`, `Devices` at the root)
@@ -747,6 +762,7 @@ impl Sessions {
     pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
     pub fn issue(&self, who: SignedIn) -> Result<(String, Session), SessionError>;
     pub fn import(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, seen: i64, until: Option<i64>) -> Result<Session, SessionError>;
+    pub fn import_record(&self, token_sha256: [u8; 32], who: SignedIn, issued: i64, seen: i64, until: Option<i64>) -> Result<SessionRecord, SessionError>;
     pub fn check(&self, token: &str) -> Result<Checked, SessionError>;
     pub fn standing(&self, id: &str) -> Result<Checked, SessionError>;
     pub fn touch(&self, id: &str, person: &str) -> Result<(), SessionError>;
@@ -782,6 +798,9 @@ impl Sessions {
 - **Importing a digest again** answers the session held, unchanged, whatever the other arguments say of it (also when what
   they give has run out by now), so a carry-over that stopped half way can be run again. A session signed out or swept is
   not remembered, so importing it again brings it back: a host imports once and then drops its old store.
+- `import_record` answers the record `import` would add and reads and writes nothing, for a host that adds it in an
+  `AccessTables::change` with records of other kinds: add it with `put_new`, whose `Taken` is a session already held. A
+  session that has run out is `Refused`, held or not.
 - `check`, `standing` and `list` only read; any table read error (`Unavailable`, `Invalid`,
   `Unreadable`) answers `SessionError::Unavailable` (never `Gone` or `Refused`). An
   unreadable record fails its own key with `Unavailable`, is omitted from `list`, and is

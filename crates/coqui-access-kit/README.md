@@ -46,7 +46,8 @@ the caller hands it.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
   constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).
 - **Records in a database** (feature `db`, or `db-sqlite` for SQLite alone) - `AccessTables` keeps every kind's records in two tables a
-  host adds to its own coqui-db schema; `DbTable` is the `Table` of one kind, `apart_from` other kinds so one name
+  host adds to its own coqui-db schema, and `AccessTables::change` writes records of several kinds in one transaction;
+  `DbTable` is the `Table` of one kind, `apart_from` other kinds so one name
   is one account, `sealed` for secrets, and `remove_account` takes everything of one account in one transaction.
 - **Caches** (feature `cache`) - `Cached` in front of a directory or an authorizer keeps a
   found person or a grant 5 s and "not found" or a denial 1 s by default, to absorb bursts;
