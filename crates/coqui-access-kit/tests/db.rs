@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use coqui_access::guatiao::{FromValue, ToValue};
@@ -171,6 +172,7 @@ on_both!(
     records_of_several_kinds_change_together_or_not_at_all,
     a_change_of_several_kinds_keeps_each_tables_checks,
     accounts_and_sessions_are_carried_over_in_one_change,
+    changes_at_once_keep_kinds_apart,
 );
 
 fn an_unreadable_record_fails_its_own_key_only_and_is_never_written_over(db: &Db) {
@@ -867,4 +869,31 @@ fn accounts_and_sessions_are_carried_over_in_one_change(db: &Db) {
     assert!(matches!(sessions.check(token).unwrap(), Checked::Stands(_)));
     carry("cat").unwrap();
     assert_eq!(sessions.list("ana").unwrap().len(), 1);
+}
+
+/// On PostgreSQL the counters a change holds from its start are what keeps this; SQLite has one
+/// writer at a time whatever is held.
+fn changes_at_once_keep_kinds_apart(db: &Db) {
+    let (one, two) = (db.open(), db.open());
+    let inside = AtomicUsize::new(0);
+    let create = |tables: &AccessTables, kind: &'static str, apart: &'static str| {
+        let table = tables.table::<Account>(kind).apart_from(&[apart]);
+        tables.change(|change| {
+            // Gives the other change the time to be inside too, which it must not manage.
+            inside.fetch_add(1, Ordering::SeqCst);
+            let since = Instant::now();
+            while inside.load(Ordering::SeqCst) < 2 && since.elapsed() < Duration::from_millis(500)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            change.put_new(&table, &account("ana"))
+        })
+    };
+    let answers = std::thread::scope(|scope| {
+        let keys = scope.spawn(|| create(&one, KEYS, PASSWORDS));
+        let passwords = scope.spawn(|| create(&two, PASSWORDS, KEYS));
+        [keys.join().unwrap(), passwords.join().unwrap()]
+    });
+    assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1);
+    assert!(answers.contains(&Err(SourceError::Taken)), "{answers:?}");
 }
