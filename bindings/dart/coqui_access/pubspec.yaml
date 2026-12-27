@@ -1,0 +1,20 @@
+name: coqui_access
+description: >-
+  The device's side of signing one device in from another: a television shows
+  a code a signed-in person approves, or a telephone takes an offer read from
+  a QR code. Plain Dart over the coqui-access-kit pairing types; the
+  application sends the requests.
+version: 0.1.0
+repository: https://github.com/Boriken-Dev/coqui-access
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+dev_dependencies:
+  # The end-to-end suite's requests, on the VM and in a browser.
+  http: ^1.2.0
+  lints: ^6.0.0
+  # A browser suite reads the shared cases and starts the server through it.
+  stream_channel: ^2.1.1
+  test: ^1.25.0

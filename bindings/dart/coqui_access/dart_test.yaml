@@ -1,0 +1,5 @@
+# A headless browser still plays sound through the machine's speakers.
+override_platforms:
+  chrome:
+    settings:
+      arguments: --mute-audio

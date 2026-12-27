@@ -1,0 +1,180 @@
+{
+  "answers": [
+    {
+      "call": "ask",
+      "name": "a device that asked",
+      "reply": {
+        "again_s": 3,
+        "code": "7Q2X9K",
+        "ends": 1700000300,
+        "kind": "asked",
+        "token": "0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "again_in_s": 42,
+      "call": "ask",
+      "name": "nothing may be pushed out",
+      "reply": {
+        "again_in": [
+          42,
+          0
+        ],
+        "kind": "full"
+      }
+    },
+    {
+      "call": "take",
+      "name": "an offer taken",
+      "reply": {
+        "again_s": 3,
+        "compare": "M4T7",
+        "ends": 1700000300,
+        "token": "0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "call": "take",
+      "name": "an offer not there to take",
+      "reply": null
+    },
+    {
+      "call": "poll",
+      "name": "waiting",
+      "reply": {
+        "again_s": 3,
+        "ends": 1700000300,
+        "kind": "waiting"
+      }
+    },
+    {
+      "call": "poll",
+      "name": "approved, as the kit answers its host",
+      "reply": {
+        "device": "Living room",
+        "kind": "approved",
+        "person": "ana",
+        "signed_in": {
+          "marks": {},
+          "person": "ana"
+        }
+      }
+    },
+    {
+      "call": "poll",
+      "name": "denied",
+      "reply": {
+        "kind": "denied"
+      }
+    },
+    {
+      "call": "poll",
+      "name": "gone",
+      "reply": {
+        "kind": "gone"
+      }
+    }
+  ],
+  "links": [
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/pair#code=7Q2X9K",
+      "page": "https://host/pair"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/pair#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/pair"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/app/pair/#code=7Q2X9K",
+      "page": "https://host/app/pair/"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/app/pair/#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/app/pair/"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/pair?lang=es#code=7Q2X9K",
+      "page": "https://host/pair?lang=es"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/pair?lang=es#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/pair?lang=es"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#/pair?code=7Q2X9K",
+      "page": "https://host/#/pair"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#/pair"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#/pair?from=tv&code=7Q2X9K",
+      "page": "https://host/#/pair?from=tv"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?from=tv&code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#/pair?from=tv"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/pair#code=7Q2X9K",
+      "page": "https://host/pair#"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/pair#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/pair#"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#/pair?code=7Q2X9K",
+      "page": "https://host/#/pair?"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#/pair?"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#/pair?from=tv&code=7Q2X9K",
+      "page": "https://host/#/pair?from=tv&"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?from=tv&code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#/pair?from=tv&"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#section?code=7Q2X9K",
+      "page": "https://host/#section"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#section?code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#section"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#/pair?code=OLD&code=7Q2X9K",
+      "page": "https://host/#/pair?code=OLD"
+    },
+    {
+      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?code=OLD&code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#/pair?code=OLD"
+    }
+  ]
+}
