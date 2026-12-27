@@ -856,3 +856,28 @@ fn a_policy_that_names_no_client_ignores_the_claim() {
     assert_eq!(offered(&decision), ["password", "certificate"]);
     assert_eq!(decision.rule.as_deref(), Some("0"));
 }
+
+/// A device approved from another one carries one step, `approved`, by `asked` or `offered`.
+#[test]
+fn a_device_approved_from_another_one_is_signed_in_only_where_a_rule_says_so() {
+    let approved = |provider: &str| SignInContext {
+        person: Some(alice()),
+        done: vec![Factor {
+            provider: Some(provider.to_owned()),
+            ..by(methods::APPROVED, "id-alice")
+        }],
+        ..context(purposes::SIGN_IN, None)
+    };
+    let rules = |chains: &[&str]| {
+        SignInRules::builder()
+            .rule(RuleDef::new(chains.iter().map(|method| [*method])))
+            .build()
+            .unwrap()
+    };
+    let named = rules(&[methods::PASSWORD, methods::APPROVED]);
+    let unnamed = rules(&[methods::PASSWORD]);
+    for provider in ["asked", "offered"] {
+        assert!(named.decide(approved(provider)).unwrap().complete);
+        assert!(!unnamed.decide(approved(provider)).unwrap().complete);
+    }
+}
