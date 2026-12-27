@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   itself could not read. A caller that builds `AccountInfo` without `..AccountInfo::default()` must name it.
 - **`coqui_access_kit::pairing`: a device signed in from another one.** The device asks and shows a code that a
   signed-in person approves, or a signed-in person shows an offer that the device takes and then approves, comparing the
-  code `take` gave the device (`Asked::compare`, `Request::compare`). The approval
+  code `take` gave the device (`Asked::compare`, `Request::compare`). `Asked::left_s` says how many seconds the
+  request still lasts, for a device whose clock is wrong. `link` makes the address a code's QR code holds and `offer_link`
+  an offer's, which is a secret until the offer ends. The approval
   is fetched once, as a `SignedIn` for `Sessions::issue` with one `approved` step, and only while whoever approved still
   stands. The table holds digests of tokens, offers and codes; wrong codes are counted by person (`wrong_codes`, 5) and
   by address (`wrong_codes_address`, 50), and a flood of requests pushes out the oldest of the address holding the most

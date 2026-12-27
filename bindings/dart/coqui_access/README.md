@@ -125,18 +125,14 @@ One route per `PairingCall`, each taking the request's `body` and calling the me
 
 | Route | Body | Reply |
 | --- | --- | --- |
-| `ask` | `{name}` | `Asking` as a value, with `left_s` |
-| `take` | `{offer, name}` | `Asked` as a value with `left_s`, or `null` |
+| `ask` | `{name}` | `Asking` as a value |
+| `take` | `{offer, name}` | `Asked` as a value, or `null` |
 | `poll` | `{token}` | `Polled` as a value; for an approval, the host's own reply |
 | `cancel` | `{token}` | anything |
 
 - **On an approval** the host looks the person up, asks its sign-in policy, issues a session,
   calls `signed_in`, and replies `{"kind": "approved", ...}` with whatever the device needs:
   its own session, never `Approved`. The whole reply arrives in `PairingSignedIn.reply`.
-- **Send `left_s`.** `Asked.ends` is a time by the server's clock, and a television's clock may
-  be wrong by years, so this package never compares the two. Add to the `ask` and `take`
-  replies `left_s`: `ends` less the server's time now, in whole seconds. Without it a code is
-  shown with no time (`until` is `null`) and stays on the screen until the host says it is gone.
 - **A browser** on another origin needs the routes to allow it (CORS).
 
 ## The page a person approves on
@@ -146,11 +142,13 @@ page must keep it before sending anybody to sign in, show the device's name, add
 and ask whether that code is on the screen in front of them: somebody can start a request on
 their own device and send the link.
 
-For the telephone's direction the page shows the offer as a QR code of
-`pairingLink(page, offer)`, or of a link with `#offer=`; `readPairingLink` reads both.
+For the telephone's direction the page shows a QR code of `pairingOfferLink(page, offer)`, or
+of the same link from the kit's `offer_link`. `readPairingLink` tells the two kinds of link
+apart by `code=` and `offer=`. An offer's link is a secret until the offer ends: show it to the
+signed-in person alone, and keep it out of logs.
 
 ## Secrets
 
 A token and an offer sign a device in. They are sent in a request's body: keep them out of
-URLs and logs. No `toString` of this package and no error of its own shows a token, an offer, a
+logs, and out of every URL but the offer's own link. No `toString` of this package and no error of its own shows a token, an offer, a
 code or a host's reply. `PairingFailed.error` is what your sender threw, as it was.

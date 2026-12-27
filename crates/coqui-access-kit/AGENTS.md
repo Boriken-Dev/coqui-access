@@ -886,7 +886,7 @@ impl Stands for Sessions;               // the approving session still stands; f
 pub struct Code;                        // as_str(), Display; Debug "Code(..)"
 pub enum Asking { Asked(Asked), Full { again_in: Duration } }             // tagged by `kind`
 pub struct Asked { pub token: String, pub code: Option<Code>, pub compare: Option<Code>, pub ends: i64,
-                   pub again_s: u32 }
+                   pub left_s: u64, pub again_s: u32 }
 pub struct Offered { pub id: String, pub offer: String, pub ends: i64 }
 pub enum State { Waiting, Approved, Fetched, SignedIn, Denied, Ended }
 pub struct Request { pub id: String, pub device: String, pub address: Option<IpAddr>, pub code: Option<Code>,
@@ -913,11 +913,12 @@ impl Pairings {
     pub fn sweep(&self) -> Result<usize, PairingError>;
 }
 pub fn link(page: &str, code: &str) -> String;
+pub fn offer_link(page: &str, offer: &str) -> String;
 ```
 
 Two directions, one record. **The device asks**: `ask` gives a token (the device's alone) and a code; the person types
 it or scans `link(page, code)`, `find` shows who asks, `approve` signs the device in. **The person offers**: `offer`
-gives a text for a QR code; the device `take`s it, the page reads `request(by, id)` to show which device did, and the
+gives a text for a QR code (`offer_link(page, offer)`); the device `take`s it, the page reads `request(by, id)` to show which device did, and the
 person approves there. A photographed offer alone signs nobody in, but whoever photographs it can take it first, under
 any name: `take` gives its device a comparison code (`Asked::compare`, 4 characters of the code alphabet) which
 `request` shows as `Request::compare`. `find` never finds by it. Either way the device `poll`s, and the host then
@@ -986,7 +987,7 @@ looks the person up, asks `SignInPolicy`, issues with `Sessions::issue(approved.
 - **The device's `poll` route needs the same check when it sets a cookie.** Without it a stranger posts their own
   approved token from a victim's browser, and the victim is signed in to the stranger's account.
 - **Tokens and offers travel in a body or a header, never in a URL a log keeps.** The one exception is an offer in the
-  address a QR code holds, and there it goes in the fragment (as `link` does with a code).
+  address a QR code holds (`offer_link`), and there it goes in the fragment. That link is a secret until the offer ends.
 - **A short code's digest does not hide it from whoever can read the table**: the codes are few enough to try them all.
   Keep the table as private as the sessions'.
 - **Request limits**: `ask` belongs under the host's per-address limit. `poll` does not: several televisions behind one
@@ -998,10 +999,11 @@ looks the person up, asks `SignInPolicy`, issues with `Sessions::issue(approved.
   the person's own device shows no such code. A device whose `take` answers `None` tells the person that somebody else
   may have taken the offer, and to refuse it.
 - A host that makes no sessions gives `Approver::Person` and brings its own `Stands`.
-- **A device's side in Dart** is the package `coqui_access`, in this library's repository. Its host adds `left_s` (`ends`
-  less the server's time, whole seconds) to the `ask` and `take` replies, since a device's clock may be wrong by years,
-  and answers an approval with `{"kind": "approved", ..}` and its own session, never `Approved`.
+- **A device's clock may be wrong**, so it counts from `Asked::left_s` (`ends` less the server's clock, set by `ask`
+  and `take`) and never compares `ends` with its own.
+- **A device's side in Dart** is the package `coqui_access`, in this library's repository. Its host answers an approval
+  with `{"kind": "approved", ..}` and its own session, never `Approved`.
 
 `link(page, code)` puts the code in the fragment of the application's own address:
 `https://host/pair` to `https://host/pair#code=ABC123`, and an address with a fragment of its own keeps it,
-`https://host/#/pair` to `https://host/#/pair?code=ABC123`.
+`https://host/#/pair` to `https://host/#/pair?code=ABC123`. `offer_link(page, offer)` is the same with `offer=`.
