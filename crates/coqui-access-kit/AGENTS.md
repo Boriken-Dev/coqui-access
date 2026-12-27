@@ -12,11 +12,12 @@ source at <https://github.com/Boriken-Dev/coqui-access>.
 | `db-sqlite` | the same module over SQLite alone: `coqui-db` with `records` and `sqlite`, no PostgreSQL client and none of its TLS crates; `db` includes it | no |
 | `cache` | module `cache`: `Cached`, `CacheOptions`, `CacheSetting`; `moka` (`sync` only) | no |
 
-MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`, `data-encoding`,
-`getrandom`, `hkdf`, `hmac`, `sha2`, `subtle` and `zeroize`. No feature adds a format crate: a caller supplies its own codec. No
-`unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `flow`, `session`, `cookie`, `file` (feature `file`); the main items of the first three, `seal` and `throttle` are re-exported at the root. Table errors are `SourceError`; codecs
-answer `CodecError`; helpers elsewhere return plain `String`s. None contains file contents or
-secrets.
+MSRV Rust 1.89. A default build depends on `coqui-access` (for guatiao), `coqui-builder`, `aes-gcm`, `argon2`,
+`data-encoding`, `getrandom`, `hkdf`, `hmac`, `sha2`, `subtle` and `zeroize`. No feature adds a format crate: a caller
+supplies its own codec. No `unsafe` code. Public modules: `table`, `hash`, `secret`, `seal`, `throttle`, `flow`,
+`session`, `cookie`, `pairing`, `file` (feature `file`); the main items of the first three, `seal` and `throttle` are
+re-exported at the root. Table errors are `SourceError`; codecs answer `CodecError`; helpers elsewhere return plain
+`String`s. None contains file contents or secrets.
 
 ## Secrets (`coqui_access_kit::secret`)
 
@@ -801,7 +802,10 @@ impl Sessions {
   entries no longer in the table.
 - Records whose `issued` or `seen` is more than 60 s ahead of the clock are `Gone`;
   `password_within` is `false` for a future `password_at`. `Which` matches the recorded
-  `steps` (`Certificate { keep }` and `Passkey(Some)` narrow by `marks`).
+  `steps` (`Certificate { keep }` and `Passkey(Some)` narrow by `marks`). A session with an
+  `approved` step (a device signed in from another one, `pairing`) also matches `Password`,
+  `Certificate` (whatever `keep`), `Passkey` (whatever the id) and `Code`: which credential
+  its approver had used is not recorded, so a change of any ends it.
 - `Marks::certificate_pinned` is what the host found at sign-in: `Some(true)` when the certificate
   step was accepted by a pin of that very fingerprint, `Some(false)` when by a pin of its key or a
   certificate authority, `None` when not said (every record written before the mark). Only a
@@ -858,3 +862,143 @@ pub fn own_page(headers: &[(&str, &[u8])], own: &[&str]) -> bool;
   `Sec-Fetch-Site`, when present, must appear once with value `same-origin`. Pass only
   origins the host vouches for, never an unchecked `Host` header.
 
+## Signing a device in from another one (`coqui_access_kit::pairing`)
+
+```rust
+pub const DEFAULT_LASTS_S: u64 = 300;        pub const DEFAULT_CODE_LENGTH: u32 = 6;
+pub const DEFAULT_WRONG_CODES: u32 = 5;      pub const DEFAULT_WRONG_CODES_ADDRESS: u32 = 50;
+pub const DEFAULT_WINDOW_S: u64 = 900;
+pub const DEFAULT_PER_ADDRESS: u32 = 16;     pub const DEFAULT_WAITING_MOST: u32 = 10_000;
+pub const DEFAULT_AGAIN_S: u32 = 3;          pub const MAX_NAME_CHARS: usize = 64;
+pub const ASKED: &str = "asked";             pub const OFFERED: &str = "offered";   // the `approved` step's provider
+pub struct PairingLimits { pub lasts_s: u64, pub code_length: u32, pub wrong_codes: u32, pub wrong_codes_address: u32,
+                           pub window_s: u64, pub per_address: u32, pub waiting_most: u32, pub again_s: u32,
+                           pub approvers: Approvers }
+    // Describe, Copy, PartialEq, Eq, non_exhaustive; DEFAULT and Default; each key optional; a const fn setter per field
+pub enum Approvers { Never /* default */, Offered, Any }      // Leaf: "never" | "offered" | "any"
+pub struct PairingRecord;               // Keyed (account(): who offered or approved), ToValue, FromValue, Schema
+pub enum PairingError { Unavailable(String), Refused(String) }   // Error
+pub struct About<'a> { pub name: &'a str, pub address: Option<IpAddr> }
+pub enum Approver<'a> { Session(&'a StandingSession), Person(&'a str) }
+pub trait Stands { fn stands(&self, person: &str, session: Option<&str>) -> Result<bool, PairingError>; }
+impl Stands for Sessions;               // the approving session still stands; false for a person without one
+// guatiao values (ToValue, FromValue, Schema); Debug shows no token, offer or code
+pub struct Code;                        // as_str(), Display; Debug "Code(..)"
+pub enum Asking { Asked(Asked), Full { again_in: Duration } }             // tagged by `kind`
+pub struct Asked { pub token: String, pub code: Option<Code>, pub compare: Option<Code>, pub ends: i64,
+                   pub again_s: u32 }
+pub struct Offered { pub id: String, pub offer: String, pub ends: i64 }
+pub enum State { Waiting, Approved, Fetched, SignedIn, Denied, Ended }
+pub struct Request { pub id: String, pub device: String, pub address: Option<IpAddr>, pub code: Option<Code>,
+                     pub compare: Option<Code>, pub made: i64, pub ends: i64, pub state: State }
+pub enum Lookup { Found(Request), NotFound, Refused { clears_in: Duration } }   // tagged by `kind`
+pub enum Polled { Waiting { ends: i64, again_s: u32 }, Approved(Approved), Denied, Gone }   // tagged by `kind`
+pub struct Approved { pub person: String, pub by_session: Option<String>, pub device: String, pub signed_in: SignedIn }
+pub struct Pairings;
+impl Pairings {
+    pub fn new(table: Arc<dyn Table<PairingRecord>>, limits: PairingLimits) -> Result<Self, PairingError>;  // Refused for a 0 limit or code_length past 256
+    pub fn clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self;
+    // the device: no account
+    pub fn ask(&self, device: About<'_>) -> Result<Asking, PairingError>;
+    pub fn take(&self, offer: &str, device: About<'_>) -> Result<Option<Asked>, PairingError>;
+    pub fn poll(&self, token: &str, stands: &dyn Stands) -> Result<Polled, PairingError>;
+    pub fn signed_in(&self, token: &str, session: &str) -> Result<bool, PairingError>;
+    pub fn cancel(&self, token: &str) -> Result<bool, PairingError>;
+    // the signed-in person
+    pub fn offer(&self, by: &Approver<'_>) -> Result<Offered, PairingError>;
+    pub fn find(&self, by: &Approver<'_>, from: Option<IpAddr>, code: &str) -> Result<Lookup, PairingError>;
+    pub fn request(&self, by: &Approver<'_>, id: &str) -> Result<Option<Request>, PairingError>;
+    pub fn approve(&self, by: &Approver<'_>, request: &Request) -> Result<bool, PairingError>;
+    pub fn deny(&self, by: &Approver<'_>, request: &Request) -> Result<bool, PairingError>;
+    pub fn sweep(&self) -> Result<usize, PairingError>;
+}
+pub fn link(page: &str, code: &str) -> String;
+```
+
+Two directions, one record. **The device asks**: `ask` gives a token (the device's alone) and a code; the person types
+it or scans `link(page, code)`, `find` shows who asks, `approve` signs the device in. **The person offers**: `offer`
+gives a text for a QR code; the device `take`s it, the page reads `request(by, id)` to show which device did, and the
+person approves there. A photographed offer alone signs nobody in, but whoever photographs it can take it first, under
+any name: `take` gives its device a comparison code (`Asked::compare`, 4 characters of the code alphabet) which
+`request` shows as `Request::compare`. `find` never finds by it. Either way the device `poll`s, and the host then
+looks the person up, asks `SignInPolicy`, issues with `Sessions::issue(approved.signed_in)` and calls `signed_in`.
+
+- The table holds only digests of tokens, offers and codes, and each comparison code as text (it opens nothing); tokens
+  and offers are 256 random bits. A token and an offer
+  are `<id>.<secret>`, the id naming the record. Read and write failures are `Unavailable`, never `Gone`, `NotFound`,
+  `None` or an approval. One exception, in `find`: a code no readable request has is `NotFound` and counted, also while
+  some record is unreadable, since that request can never be approved and a new code is the way on. A table that fails
+  whole is `Unavailable` and the try is not counted. A record from more than 60 s ahead of the clock is not there,
+  holds no place and is removed only when more than a day ahead, so a clock that jumped back loses nothing.
+- One atomic table write decides each of: a code not held (drawn again when taken), one `take` per offer, one `Approved`
+  per request, no approval after `deny`, `cancel` or the end, and the limits under requests made at once. This holds
+  between processes on a table whose `mutate` and `update_one` are atomic (`MemoryTable`, `FileTable`, `DbTable`).
+- A request lasts `lasts_s` from when it is made, used or not; its code is good once and is handed out to nobody else
+  while the record is held. Codes are Crockford's base 32; `find` ignores case, spaces and dashes, and reads I and L
+  as 1 and O as 0.
+- `poll` answers `Approved` once. When that answer is lost the next is `Gone` and the person starts again. It asks
+  `Stands` first: an approver who no longer stands (signed out since) makes it `Denied`. `Request::state` says
+  `Fetched` until the host calls `signed_in`, also past `ends` for as long as the record is there; a page says "done"
+  at `SignedIn` alone.
+- The session made is an ordinary one, named after the device (`SignedIn::name`, `Marks::origin`), with one step
+  `{ method: methods::APPROVED, provider: "asked" | "offered", person }` and no `password_at`.
+- A program's session may neither approve, deny nor offer (`Refused`), nor by default one made by pairing;
+  `Approvers::Offered` lets a telephone that scanned a page's offer approve the next television, while a television
+  never does. A person approves only for themselves: `request`, `approve`, `deny` and `find` on what somebody else
+  offered, approved or denied answer as if there were none. **An id alone opens nothing**: for a request the device
+  asked, `request`, `approve` and `deny` answer `None` or `false` to everybody but who typed its code last (`find`); a
+  second person who types it takes it over, and the first types it again. `approve` and `deny` take the `Request` that
+  `find` or `request` showed and refuse (`false`) another device or address.
+- `deny` also takes back one's own approval before it is fetched. `cancel` works until the approval is fetched.
+- A device's name is what the device says of itself: 1 to 64 characters, at least one that shows something (not only
+  white space, fillers, joiners and selectors), none a control, bidirectional, line-separator (U+2028, U+2029) or tag
+  (U+E0000 to U+E007F) one; `Refused` otherwise, leaving an offer untaken. Emoji with joiners are allowed.
+
+**Limits.** None is a lock on everybody.
+
+- Wrong codes are counted on the same table, by the throttle's windowed records: `wrong_codes` (5) per `window_s` for
+  one person, wherever they are, and `wrong_codes_address` (50) from one address (IPv4, an IPv4-mapped address as IPv4,
+  IPv6 by its /64), whoever types them. Past either `find` answers `Refused` without looking. A right code counts for
+  nothing, a refused lookup costs neither budget, and a lookup the table failed is not counted. No count is server-wide.
+- Every request the table holds counts, whatever its state: waiting, approved, and until it ends denied, cancelled,
+  fetched or signed in. One address past `per_address`, or everybody past `waiting_most`, does not refuse the
+  newcomer: a finished request goes first (its device then hears `Gone`), else the address holding the most loses its
+  oldest request. In choosing that address an IPv6 /48 is one (`per_address` stays by /64), so filling the list from
+  many /64s of one /48 pushes out its own. The newest 4 requests one person looked at (`find`) or approved never go,
+  the rest of what they looked at or approved goes like any other; a cancelled one is never kept and goes first. A
+  request with no known address is safe for its first minute; when nothing may go, `ask` answers `Full { again_in }`.
+  Offers are not counted under `waiting_most` and no `ask` pushes one out. To push out a request with no address takes
+  more than `waiting_most` requests a minute: give the real address (`coqui_access_claims::forwarded`).
+- One person holds at most `per_address` offers, whatever their state: one more `offer` ends a finished one (denied,
+  cancelled, fetched, signed in), else their oldest nobody approved, else their oldest approved, also under offers made
+  at once.
+- `find`, `ask` and `offer` read the whole table (`ask` and `offer` in one `mutate`); `poll` of a request that waits, or
+  with a wrong token, reads one record.
+
+**What a host has to do.**
+
+- **Keep the code before sending anybody to sign in.** A telephone often opens the link signed out, and a fragment does
+  not survive a redirect through a form: the page puts the code in page storage (`sessionStorage`) first. The page also
+  takes a typed code.
+- **`find`, `approve`, `deny` and `offer` are changes made for the person**: check the request's origin
+  (`coqui_access_kit::cookie::own_page`), above all where a proxy in front names the person. `find` is one of them: it
+  makes `by` the one who may answer the request, and a wrong code spends their budget.
+- **The device's `poll` route needs the same check when it sets a cookie.** Without it a stranger posts their own
+  approved token from a victim's browser, and the victim is signed in to the stranger's account.
+- **Tokens and offers travel in a body or a header, never in a URL a log keeps.** The one exception is an offer in the
+  address a QR code holds, and there it goes in the fragment (as `link` does with a code).
+- **A short code's digest does not hide it from whoever can read the table**: the codes are few enough to try them all.
+  Keep the table as private as the sessions'.
+- **Request limits**: `ask` belongs under the host's per-address limit. `poll` does not: several televisions behind one
+  address each ask every `again_s`. Limit it by token or leave it out; a wrong token costs one read.
+- **The page a person approves on** shows the device's name, address and code, and asks whether the same code is on
+  their screen: somebody can start on their own device and send the link (RFC 8628, section 5.4).
+- **In the offer direction, compare.** The device that took the offer shows `Asked::compare`. The approving page shows
+  `Request::compare` and asks whether the device in the person's hand shows the same: when somebody else took the offer,
+  the person's own device shows no such code. A device whose `take` answers `None` tells the person that somebody else
+  may have taken the offer, and to refuse it.
+- A host that makes no sessions gives `Approver::Person` and brings its own `Stands`.
+
+`link(page, code)` puts the code in the fragment of the application's own address:
+`https://host/pair` to `https://host/pair#code=ABC123`, and an address with a fragment of its own keeps it,
+`https://host/#/pair` to `https://host/#/pair?code=ABC123`.

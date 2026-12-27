@@ -135,7 +135,7 @@ authenticator names the account in `by`/`value` and has no claims.
 ## Words (`methods`, `purposes`, `clients`)
 
 ```rust
-pub mod methods { pub const PASSWORD, CERTIFICATE, PROXY, KEY, TOTP, RECOVERY_CODE, PASSKEY, NEGOTIATE: &str;
+pub mod methods { pub const PASSWORD, CERTIFICATE, PROXY, KEY, TOTP, RECOVERY_CODE, PASSKEY, NEGOTIATE, APPROVED: &str;
                   pub const NEEDS_ACCOUNT: &[&str]; }     // [TOTP, RECOVERY_CODE]
 pub mod purposes { pub const SIGN_IN, RESUME, ENROL: &str; }   // "sign_in" | "resume" | "enrol"
 pub mod clients  { pub const BROWSER, APP, API: &str; }         // "browser" | "app" | "api"
@@ -143,6 +143,8 @@ pub mod attributes { pub const CLIENT_VERIFIED: &str; }          // "client_veri
 pub mod takes    { /* PASSWORD, KEY, REQUEST, */ pub const OTP, PASSKEY, NEGOTIATE: &str; }   // "otp", "passkey", "negotiate"
 ```
 
+- `APPROVED` (`"approved"`) is the step of a device a signed-in person approved from another one: nothing was typed on
+  it (`coqui_access_kit::pairing`). A policy treats it as any method it does not name.
 - A method in `NEEDS_ACCOUNT` checks a code against an account an earlier step already named, so
   nothing offers it before one has. A policy may use words of its own beside these.
 

@@ -37,6 +37,11 @@ the caller hands it.
   `__Host-`/`__Secure-` `Set-Cookie` headers (or, for a server with no TLS, `over_plain_http`'s without `Secure`,
   whose token anybody on the network can read and replay) and refuses duplicate cookies; `cookie::own_page` checks
   `Origin` and `Sec-Fetch-Site` on state-changing browser requests.
+- **Signing a device in from another one** - `pairing::Pairings`: a television shows a code that a signed-in person
+  approves, or a signed-in page shows an offer that a telephone takes and the person then approves, after comparing the
+  code the telephone shows with the one on the page (whoever sees an offer can take it). The host fetches the
+  approval once and issues an ordinary session. The table holds only digests; wrong codes and floods are bounded
+  without locking everybody out.
 - **Hashing** - `sha256:<hex>` or Argon2id, self-describing, constant-time verification.
 - **Secrets** - a prefix plus 256 random bits, SHA-256 with optional domain separation,
   constant-time comparison, HMAC-SHA256 tags with domain and length framing (`mac`, `verify_mac`).
@@ -122,6 +127,7 @@ combination, `Argon2Params::new` and making a hash do.
 | `flow` | `Flow`, `FlowLimits`, `WaitingRecord`, `Waiting`, `Trying`, `Stepped`, `Found`, `Tried`, `Next`, `FlowError`, `OtherPerson`. |
 | `session` | `Sessions`, `SessionLimits`, `SignedIn`, `Marks`, `Session`, `SessionRecord`, `StandingSession`, `Checked`, `Which`, `SessionError`. |
 | `cookie` | `SessionCookie`, `own_page`. |
+| `pairing` | `Pairings`, `PairingLimits`, `Approvers`, `PairingRecord`, `About`, `Approver`, `Stands`, `Asking`, `Asked`, `Offered`, `Request`, `State`, `Lookup`, `Polled`, `Approved`, `Code`, `PairingError`, `link`. |
 | `cache` | Feature `cache`. `Cached`, `CacheOptions`, `CacheSetting`, `DEFAULT_TTL`, `DEFAULT_NEGATIVE_TTL`, `DEFAULT_MAX_ENTRIES`. |
 | `file` | Feature `file`. `FileTable`, `Codec`, `CodecError`, `Source`, `FileSource`, `DEFAULT_MAX_BYTES`, `write_private`, `read_bounded`, `stamp`, `Stamp`. |
 

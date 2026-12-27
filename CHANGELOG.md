@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`AccountInfo::unreadable_reason`: why an account cannot be used** ("the password hash is damaged", "another record has the
   same id"), beside `unreadable`, for a host's log. Never a secret, a hash or a part of one; absent for a record the table
   itself could not read. A caller that builds `AccountInfo` without `..AccountInfo::default()` must name it.
+- **`coqui_access_kit::pairing`: a device signed in from another one.** The device asks and shows a code that a
+  signed-in person approves, or a signed-in person shows an offer that the device takes and then approves, comparing the
+  code `take` gave the device (`Asked::compare`, `Request::compare`). The approval
+  is fetched once, as a `SignedIn` for `Sessions::issue` with one `approved` step, and only while whoever approved still
+  stands. The table holds digests of tokens, offers and codes; wrong codes are counted by person (`wrong_codes`, 5) and
+  by address (`wrong_codes_address`, 50), and a flood of requests pushes out the oldest of the address holding the most
+  (an IPv6 /48 counted as one there). One person holds at most `per_address` offers, and
+  what is finished counts against the bounds until it ends, going first.
+- **`coqui_access::methods::APPROVED`**, the method of that step. `session::Which::Password`, `Certificate`, `Passkey`
+  and `Code` also end the sessions that hold it, since which credential their approver had used is not recorded.
 - **`coqui-access-ldap`'s settings mark what decides who receives `bind_password`** (`url`, `start_tls`, `ca_file`,
   `allow_cleartext_password`), so a host using guatiao's `unredact` asks for the password again when one of them changed.
 - **`coqui_access_claims::forwarded` reads the RFC 7239 `Forwarded` header, ports, the scheme and the host.**
