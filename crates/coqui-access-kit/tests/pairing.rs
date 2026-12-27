@@ -34,13 +34,13 @@ impl Stands for Always {
     }
 }
 
-/// Answers once as many ask as the barrier waits for, each having read the request.
-struct Together(Barrier);
+/// Gives its answer once as many ask as the barrier waits for, each having read the request.
+struct Together(Barrier, bool);
 
 impl Stands for Together {
     fn stands(&self, _: &str, _: Option<&str>) -> Result<bool, PairingError> {
         self.0.wait();
-        Ok(true)
+        Ok(self.1)
     }
 }
 
@@ -1340,6 +1340,10 @@ fn a_record_from_the_future_is_not_there(factory: &dyn StoreFactory<PairingRecor
     let asked = rig.ask(None);
     let offered = rig.pairings.offer(&ANA).unwrap();
     let request = rig.found(&ANA, &asked);
+    let fetched = rig.ask(None);
+    let other = rig.found(&ANA, &fetched);
+    assert!(rig.pairings.approve(&ANA, &other).unwrap());
+    approved(rig.poll(&fetched));
 
     rig.advance(-60);
     assert!(rig.waits(&asked));
@@ -1353,6 +1357,7 @@ fn a_record_from_the_future_is_not_there(factory: &dyn StoreFactory<PairingRecor
     assert!(!rig.pairings.approve(&ANA, &request).unwrap());
     assert!(!rig.pairings.deny(&ANA, &request).unwrap());
     assert!(!rig.pairings.cancel(&asked.token).unwrap());
+    assert!(!rig.pairings.signed_in(&fetched.token, "session").unwrap());
     assert!(
         rig.pairings
             .take(&offered.offer, device("tv", None))
@@ -1361,6 +1366,67 @@ fn a_record_from_the_future_is_not_there(factory: &dyn StoreFactory<PairingRecor
     );
     rig.advance(61);
     assert!(rig.waits(&asked));
+    assert!(rig.pairings.signed_in(&fetched.token, "session").unwrap());
+}
+
+// What was settled keeps its state past the end, and its code still finds nothing.
+fn a_settled_request_past_its_end_is_not_found(factory: &dyn StoreFactory<PairingRecord>) {
+    let rig = Rig::new(factory, PairingLimits::default());
+    let denied = rig.ask(None);
+    let fetched = rig.ask(None);
+    let request = rig.found(&ANA, &denied);
+    assert!(rig.pairings.deny(&ANA, &request).unwrap());
+    let request = rig.found(&ANA, &fetched);
+    assert!(rig.pairings.approve(&ANA, &request).unwrap());
+    approved(rig.poll(&fetched));
+    // Whoever settled one still finds it while it lasts.
+    rig.advance(299);
+    assert_eq!(rig.found(&ANA, &denied).state, State::Denied);
+    assert_eq!(rig.found(&ANA, &fetched).state, State::Fetched);
+    rig.advance(1);
+    for asked in [&denied, &fetched] {
+        assert_eq!(
+            rig.pairings.find(&ANA, None, code_of(asked)).unwrap(),
+            Lookup::NotFound
+        );
+    }
+}
+
+fn an_ipv4_mapped_address_is_the_ipv4_one(factory: &dyn StoreFactory<PairingRecord>) {
+    let rig = Rig::new(factory, PairingLimits::default());
+    let asked = rig.ask(ip("::ffff:192.0.2.7"));
+    let request = rig.found(&ANA, &asked);
+    assert_eq!(request.address, ip("192.0.2.7"), "asked");
+
+    let offered = rig.pairings.offer(&ANA).unwrap();
+    let telephone = device("telephone", ip("::ffff:192.0.2.8"));
+    assert!(
+        rig.pairings
+            .take(&offered.offer, telephone)
+            .unwrap()
+            .is_some()
+    );
+    let request = rig.pairings.request(&ANA, &offered.id).unwrap().unwrap();
+    assert_eq!(request.address, ip("192.0.2.8"), "taken");
+}
+
+fn both_polls_of_a_refused_approval_hear_denied(factory: &dyn StoreFactory<PairingRecord>) {
+    let rig = Rig::new(factory, PairingLimits::default());
+    let asked = rig.ask(None);
+    let request = rig.found(&ANA, &asked);
+    assert!(rig.pairings.approve(&ANA, &request).unwrap());
+    // Both read the approval before either writes: one writes the denial, the other loses.
+    let gone = Together(Barrier::new(2), false);
+    let polled: Vec<Polled> = thread::scope(|scope| {
+        let threads: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| rig.pairings.poll(&asked.token, &gone).unwrap()))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect()
+    });
+    assert_eq!(polled, [Polled::Denied, Polled::Denied]);
 }
 
 fn sweep_removes_what_ended(factory: &dyn StoreFactory<PairingRecord>) {
@@ -1482,7 +1548,7 @@ fn racing(first: &Pairings, second: &Pairings) {
         assert_eq!(approved_by.iter().filter(|done| **done).count(), 1);
 
         // One approval handed out, both polls having seen it waiting to be fetched.
-        let together = Together(Barrier::new(2));
+        let together = Together(Barrier::new(2), true);
         let polled: Vec<Polled> = thread::scope(|scope| {
             let threads: Vec<_> = [first, second]
                 .into_iter()
@@ -1617,6 +1683,9 @@ macro_rules! pairing_tests {
             offers_end_finished_first_then_unapproved_then_approved,
             withdrawn_offers_go_first_and_add_nothing,
             a_record_from_the_future_is_not_there,
+            a_settled_request_past_its_end_is_not_found,
+            an_ipv4_mapped_address_is_the_ipv4_one,
+            both_polls_of_a_refused_approval_hear_denied,
             an_offer_taken_shows_which_device_took_it,
             a_credential_change_ends_the_devices_it_approved,
             what_one_person_looked_at_shelters_only_four,
@@ -1730,6 +1799,20 @@ mod memory {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_text_that_is_no_id_reads_nothing() {
+        let table = Arc::new(CountingTable::<PairingRecord>::new(Arc::new(
+            MemoryTable::new(),
+        )));
+        let now = Arc::new(AtomicI64::new(START));
+        let pairings = open(table.clone(), PairingLimits::default(), &now);
+        table.fail_reads.store(true, Ordering::SeqCst);
+        unavailable(pairings.request(&ANA, &"0".repeat(32)));
+        for text in ["", "person:code:0123", &"0".repeat(33), &"g".repeat(32)] {
+            assert_eq!(pairings.request(&ANA, text).unwrap(), None, "{text}");
+        }
     }
 
     /// Once told to, runs the closure of an `update_one` twice, the second time on a record
