@@ -61,8 +61,9 @@ pub use hash::{
 pub use record::RecordLimits;
 pub use seal::{SealError, Sealable, Sealer};
 pub use table::{
-    EnrolTarget, Keyed, MemoryTable, Mutate, PutKind, Records, Reloading, Revision, Snapshot,
-    SourceError, Table, TableChange, Update, UpdateOne, change_record, check_field, check_intent,
-    check_keys, check_put, claim_record, plan_enrol, refuse_owner, unix_now,
+    EnrolTarget, Keyed, MemoryTable, Mutate, PutKind, RecordChecks, Records, Reloading, Revision,
+    SetAside, Snapshot, SourceError, Table, TableChange, Update, UpdateOne, change_record,
+    check_field, check_intent, check_keys, check_put, claim_record, plan_enrol, refuse_owner,
+    unix_now,
 };
 pub use throttle::{Devices, Throttle, ThrottleLimits};

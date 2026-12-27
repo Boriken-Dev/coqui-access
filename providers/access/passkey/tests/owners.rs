@@ -384,6 +384,7 @@ async fn put_rules_and_two_step_pending_hold_on_memory_and_sqlite() {
         })
         .unwrap();
         bob_entry.name = "bob".to_owned();
+        bob_entry.id = "b".repeat(32);
         bob_entry.owner = Some("owner-b".to_owned());
         harness.pending.put(bob_entry).unwrap();
         let reused_ans = Device::new().register(ORIGIN, &dup_opts).await.unwrap();

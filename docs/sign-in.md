@@ -576,12 +576,13 @@ an authenticator app, which works in a browser, a desktop app and a command line
   rather than read `accounts()` yourself. `key` is the name the consumer enrolled the person with. It answers
   `Enrolled` (ask for the factor), `NotEnrolled`, `Reset` (an administrator took it away: a new one may be set up only
   after the first step has passed, and who may take one away is the consumer's to decide) or `CannotTell`: the
-  account's record is held and cannot be read, sealed under a key no longer given, say, or the provider could not
-  be asked. On `CannotTell` ask for the factor and refuse the sign-in. `unreadable(accounts)` lists such
+  account's record is held and cannot be read or used (sealed under a key no longer given, damaged, sharing an id with
+  another), or the provider could not be asked. On `CannotTell` ask for the factor and refuse the sign-in. `unreadable(accounts)` lists such
   accounts for an administrator. Every try at an
   unreadable account is "could not find out", so that person is asked for the code and refused, never
   let in on the password alone, and nobody can set up a code in its place. An administrator resets or
-  removes it, or gives the key back.
+  removes it, or gives the key back. `accounts()` says why in `unreadable_reason` where the record could be read, at every
+  call and with no secret in it: a consumer logs it when it changes. Nobody else's account is affected.
 - **Sign in.** The consumer presents the code with `method = totp` and `name` set to the id of the
   person the first step named. A policy chain `["password", "totp"]` asks for it.
 - **Recover.** Ten recovery codes are made at enrolment, shown once, each good once, and presented

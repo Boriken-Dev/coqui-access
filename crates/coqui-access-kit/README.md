@@ -20,6 +20,8 @@ the caller hands it.
   cannot read in `Snapshot::unreadable` and never writes over them. Such a record is never "no such
   account": `Reloading::read` hands it over with the records (`Records`), and asking by key or by
   anything else where it may be the one answers `SourceError::Unreadable`, "could not find out".
+  `Reloading::checked` treats a record that fails a check, or shares an id with another, the same way: its
+  own account is closed, with a reason for the log, and the others go on.
 - **Sealed secrets** - `Sealer` seals a record's secret fields with AES-256-GCM for their place
   (kind, key, part), under keys of at least 32 bytes that can be changed: the first seals, every one opens.
 - **Sign-in throttle** - `Throttle` says whether a sign-in may be tried before any directory is asked: by
@@ -65,12 +67,16 @@ cargo add coqui-access-kit --git https://github.com/Boriken-Dev/coqui-access
 
 ```rust,ignore
 use std::sync::Arc;
-use coqui_access_kit::{MemoryTable, Reloading, SourceError, check_keys};
+use coqui_access_kit::{MemoryTable, RecordChecks, Reloading, SourceError};
 
 // Records are keyed by name; a table built in code works out of the box.
 let table = Arc::new(MemoryTable::from_records(my_records));
-let records = Reloading::new(table, |all| check_keys(all, 10_000))?;
-let n = records.read(|all| all.len())?;
+// At most 10 000; a record with no number is set aside, and the others are used.
+let checks = RecordChecks::new(10_000, |record: &MyRecord| {
+    record.number.is_empty().then_some("the number is missing")
+});
+let records = Reloading::checked(table, checks)?;
+let n = records.read(|all| Ok(all.readable().len()))?;
 ```
 
 ## Use these with your own data
@@ -107,7 +113,7 @@ combination, `Argon2Params::new` and making a hash do.
 
 | Module | Purpose |
 | --- | --- |
-| `table` | `Table<T>`, `Keyed`, `Snapshot`, `Revision`, `SourceError`, `MemoryTable`, `Reloading`, `check_keys`. |
+| `table` | `Table<T>`, `Keyed`, `Snapshot`, `Revision`, `SourceError`, `MemoryTable`, `Reloading`, `RecordChecks`, `check_keys`. |
 | `hash` | `KeyHash`, `Argon2Params`, `verify_key`, `is_key_hash`, `PasswordHasher`, `verify_password`, `is_password_hash`, `generate_key`. |
 | `pick` | `Pick`, `Picked`, `pick`: which account a credential's fields name. |
 | `matcher` | `Matcher`, `MatchRule`: claims to a directory account by templates and LDAP filters (values escaped), the first rule that finds exactly one account winning. |

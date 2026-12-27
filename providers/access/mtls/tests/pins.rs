@@ -307,31 +307,38 @@ fn a_record_names_its_kind_of_pin_and_a_fingerprint_only_record_still_reads() {
 }
 
 #[test]
-fn a_table_with_a_bad_pin_a_pinless_record_or_too_many_pins_is_refused() {
+fn a_record_with_a_bad_pin_none_or_too_many_is_set_aside() {
     let der = certificate(&KeyPair::generate().unwrap(), "a");
-    let build = |record: PeerRecord, max: usize| {
-        MtlsAccounts::builder()
+    // What is said of alice, listed as an account that cannot be used.
+    let reason = |record: PeerRecord, max: usize| {
+        let accounts = MtlsAccounts::builder()
             .max_pins(max)
             .table(Arc::new(MemoryTable::from_records([record])))
             .build()
+            .unwrap();
+        let alice = accounts.accounts().unwrap().remove(0);
+        assert_eq!(alice.name, "alice");
+        assert_eq!(alice.is_unreadable(), alice.unreadable_reason.is_some());
+        alice.unreadable_reason
     };
     let keyed = || PeerRecord::keyed("1", "alice", Pin::key_of_certificate(&der).unwrap());
-    assert!(build(keyed(), 4).is_ok());
+    assert_eq!(reason(keyed(), 4), None);
     let mut bad = keyed();
     bad.pins[0].value = "sha256:nothex".to_owned();
-    assert!(build(bad, 4).is_err());
+    let no_pin = "a pin is no SHA-256 fingerprint or public key";
+    assert_eq!(reason(bad, 4).as_deref(), Some(no_pin));
     let mut unknown = keyed();
     unknown.pins[0].kind = "password".to_owned();
-    assert!(build(unknown, 4).is_err());
+    assert_eq!(reason(unknown, 4).as_deref(), Some(no_pin));
     let mut pinless = keyed();
     pinless.pins.clear();
-    assert!(build(pinless, 4).is_err());
+    assert!(reason(pinless, 4).is_some());
     let mut many = keyed();
     many.pins.push(Pin::fingerprint(&PeerId::of(b"one")));
-    assert!(build(many, 1).is_err());
+    assert!(reason(many, 1).is_some());
     let mut twice = keyed();
     twice.pins.push(twice.pins[0].clone());
-    assert!(build(twice, 4).is_err(), "a pin is listed once");
+    assert!(reason(twice, 4).is_some(), "a pin is listed once");
 }
 
 #[test]

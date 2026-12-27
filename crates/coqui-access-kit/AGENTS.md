@@ -354,9 +354,17 @@ pub struct Records<'a, T>;              // Copy, Debug: what one read sees
 impl<'a, T: Keyed> Records<'a, T> {
     pub fn new(readable: &'a [T], unreadable: &'a [String]) -> Self;
     pub fn readable(&self) -> &'a [T];                    // the records read: finding nothing here is not nobody
-    pub fn unreadable(&self) -> &'a [String];             // the keys of those held and not read
+    pub fn unreadable(&self) -> &'a [String];             // the keys of those held and not read, or set aside; each once
+    pub fn set_aside(&self) -> &'a [SetAside<T>];         // those read and failing a check of Reloading::checked
+    pub fn unreadable_accounts(&self, owner_of: impl Fn(&T) -> Option<&str>) -> Vec<AccountInfo>;   // for `accounts()`: each key, with its reason and owner when set aside
     pub fn key(&self, key: &str) -> Result<Option<&'a T>, SourceError>;   // Unreadable when that key is
-    pub fn find(&self, which: impl FnMut(&T) -> bool) -> Result<Option<&'a T>, SourceError>;   // none read is it and some unread: Unreadable
+    pub fn find(&self, which: impl FnMut(&T) -> bool) -> Result<Option<&'a T>, SourceError>;   // it holds for one set aside, or none read is it and some unread: Unreadable
+}
+pub struct SetAside<T> { pub record: T, pub reason: &'static str }   // non_exhaustive
+pub struct RecordChecks<T>;             // Debug
+impl<T: Keyed> RecordChecks<T> {
+    pub fn new(max: usize, own: impl Fn(&T) -> Option<&'static str> + Send + Sync + 'static) -> Self;   // what is wrong with one record by itself, or None
+    pub fn unshared(self, reason: &'static str, values: impl for<'a> Fn(&'a T) -> Vec<Cow<'a, str>> + Send + Sync + 'static) -> Self;   // no two may have one of these in common
 }
 pub trait Table<T>: Send + Sync {
     fn load(&self) -> Result<Snapshot<T>, SourceError>;
@@ -366,9 +374,9 @@ pub trait Table<T>: Send + Sync {
     fn remove(&self, key: &str) -> Result<bool, SourceError>;   // default Err(ReadOnly); true when it was there
     fn update(&self, make: &mut Update<'_, T>) -> Result<(), SourceError>;   // default: load, make, put
     fn mutate(&self, make: &mut Mutate<'_, T>) -> Result<(), SourceError>;   // default: load, make, remove each, put each; atomic in MemoryTable, FileTable and DbTable
-    fn get(&self, key: &str) -> Result<Option<T>, SourceError> where T: Keyed;   // default: load, find; override to read one record
+    fn get(&self, key: &str) -> Result<Option<T>, SourceError> where T: Keyed;   // default: load, find, Unreadable when several have the key; override to read one record
     fn update_one(&self, key: &str, make: &mut UpdateOne<'_, T>) -> Result<(), SourceError> where T: Keyed;   // default: update, find
-    fn replace(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // over an unreadable record too; default: remove, then put; DbTable in one write
+    fn replace(&self, record: T) -> Result<(), SourceError> where T: Keyed;   // over an unreadable record too, or several of that key; default: remove, then put; MemoryTable, FileTable and DbTable in one write
     fn remove_where(&self, condition: &mut dyn FnMut(&T) -> bool) -> Result<usize, SourceError> where T: Keyed;   // how many went; default: load, remove each match (a write apiece); MemoryTable, FileTable and DbTable do it in one write, none when nothing matches
     fn of_account(&self, account: &str) -> Result<Vec<T>, SourceError> where T: Keyed;   // default: load and filter; DbTable uses its account index
     fn remove_account(&self, account: &str) -> Result<usize, SourceError> where T: Keyed;   // default: remove_where; DbTable removes unreadable rows of that account too
@@ -379,7 +387,8 @@ pub struct MemoryTable<T>;              // Table<T> for T: Keyed + Clone + Send
 impl<T> MemoryTable<T> { pub fn new() -> Self; pub fn from_records(impl IntoIterator<Item = T>) -> Self; }
 pub struct Reloading<T>;                // Debug
 impl<T: Keyed + Clone> Reloading<T> {
-    pub fn new(table: Arc<dyn Table<T>>, validate: impl Fn(&[T]) -> Result<(), SourceError> + Send + Sync + 'static) -> Result<Self, SourceError>;
+    pub fn new(table: Arc<dyn Table<T>>, validate: impl Fn(&[T]) -> Result<(), SourceError> + Send + Sync + 'static) -> Result<Self, SourceError>;   // all the records at once: one that is wrong refuses the table
+    pub fn checked(table: Arc<dyn Table<T>>, checks: RecordChecks<T>) -> Result<Self, SourceError>;   // each record apart: one that is wrong is set aside
     pub fn read<R>(&self, read: impl FnOnce(Records<'_, T>) -> Result<R, SourceError>) -> Result<R, SourceError>;
     pub fn put_with<R>(&self, make: impl FnOnce(Records<'_, T>) -> Result<(T, R), SourceError>) -> Result<R, SourceError>;
         // `make` runs against the records the table read for this update (through `Table::update`),
@@ -387,7 +396,8 @@ impl<T: Keyed + Clone> Reloading<T> {
     pub fn change_with<R>(&self, make: impl FnOnce(Records<'_, T>) -> Result<(TableChange<T>, R), SourceError>) -> Result<R, SourceError>;
         // multi-record `remove` and `put` in one write via `Table::mutate`, validated before committing
     pub fn get(&self, key: &str) -> Result<Option<T>, SourceError>;
-        // straight from the table, only that record validated: a bad record is an error for its key alone; Unreadable, never None, for one held unread
+        // straight from the table, only that record validated: a bad record is an error for its key alone; Unreadable, never None, for one held unread.
+        // With `unshared` values, from the snapshot, refreshed first
     pub fn update_one<R>(&self, key: &str, make: impl FnOnce(Option<&T>) -> Result<(Option<T>, R), SourceError>) -> Result<R, SourceError>;
         // as put_with for one record; the result must keep `key`
     pub fn replace(&self, record: T) -> Result<(), SourceError>;   // Table::replace, validated
@@ -411,12 +421,19 @@ pub fn unix_now() -> i64;                                    // whole seconds si
   only `load` is a read-only source.
 - `MemoryTable` revision counts its changes; `from_records` keeps the last of a repeated key.
 - `Reloading` calls `changes_since` on every use, so it must be cheap. Every snapshot is
-  checked with `validate`; a table that has become unreadable or invalid is an error, never a
+  judged: a table that has become unreadable, or that `new`'s `validate` refuses, is an error, never a
   stale answer. `put_with` validates the records as they would be with the new one before
   putting it, so a refused change leaves the table alone. `make` is run through `Table::update`,
   against the records the table read for that update: a `FileTable` reads them under its lock, so
   `put_with` is atomic across processes sharing the file; `MemoryTable::update` holds its own lock from the
   read to the write; a table that does not override `update` is atomic within the one `Reloading` only.
+- **`checked` sets a bad record aside instead of refusing the table.** A provider of accounts uses it: a record that fails its
+  own check closes its own account, and records that share a key or an `unshared` value are all closed, since nobody can say
+  which is meant. More than `max` records is still an error for all. A record set aside is unreadable in every way below: `key`,
+  `get`, `update_one` and a write over it answer `Unreadable`, and `find` does when the test holds for it, even if it holds for
+  another too. What is written must pass its own check and share nothing with any record held, those set aside included; a bad
+  record that a write does not touch refuses nothing. `remove` takes every record of the key, `replace` puts one in their place.
+  Reasons are fixed texts, so they hold nothing of a record. Nothing is logged: the reason is there at every read.
 - `check_keys` refuses more than `max` records or a repeated key; providers call it first.
 - `put_new` adds a record whose key nobody holds: `Taken` when one does, a record the table cannot read
   included, and nothing is written. The default runs through `update_one`, so it is as atomic as that.

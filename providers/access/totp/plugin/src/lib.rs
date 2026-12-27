@@ -294,15 +294,39 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_written_file_with_a_bad_secret_is_refused() {
+    fn a_bad_secret_or_a_name_twice_in_a_hand_written_file_closes_that_account_alone() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("totp.toml");
-        std::fs::write(
-            &path,
-            "[[accounts]]\nname='id-alice'\nsecret='!!!'\nalgorithm='sha1'\ndigits=6\nperiod=30\n",
-        )
-        .unwrap();
-        assert!(TotpProvider::try_from(config(&path)).is_err());
+        let account = |name: &str, secret: &str| {
+            format!(
+                "[[accounts]]\nname='{name}'\nsecret='{secret}'\nalgorithm='sha1'\ndigits=6\nperiod=30\n"
+            )
+        };
+        let (one, two) = ("A".repeat(32), "B".repeat(32));
+        let text = [
+            account("id-alice", "!!!"),
+            account("id-bob", &one),
+            account("id-bob", &two),
+            account("id-carol", &two),
+        ];
+        std::fs::write(&path, text.concat()).unwrap();
+        let provider = TotpProvider::try_from(config(&path)).unwrap();
+        let present = |name: &str, secret: &str| {
+            provider.authenticate(Attempt {
+                name: Some(name.to_owned()),
+                secret: Some(present_code(&format!("?secret={secret}"))),
+                ..Attempt::default()
+            })
+        };
+        let carol = present("id-carol", &two).unwrap();
+        assert!(matches!(carol, Verdict::Valid(_)), "{carol:?}");
+        assert!(present("id-alice", &one).is_err());
+        assert!(present("id-bob", &one).is_err());
+        assert!(present("id-bob", &two).is_err());
+        let listed = provider.accounts().unwrap();
+        let refused = listed.iter().filter(|account| account.is_unreadable());
+        let names: Vec<_> = refused.map(|account| account.name.as_str()).collect();
+        assert_eq!(names, ["id-alice", "id-bob"]);
     }
 
     #[test]

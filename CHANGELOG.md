@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`Reloading::checked` and `RecordChecks`: a table's records judged one by one.** `RecordChecks::new(max, own)` says what
+  each record must be by itself, `unshared(reason, values)` what no two may have in common. A record that fails is set aside:
+  its key joins `Records::unreadable`, the record and a fixed text saying why are in `Records::set_aside` (`SetAside`), and
+  the other records are read and written as ever. `Records::unreadable_accounts` lists them for a provider's `accounts()`.
+  `Reloading::new` still checks the whole table at once.
+- **`AccountInfo::unreadable_reason`: why an account cannot be used** ("the password hash is damaged", "another record has the
+  same id"), beside `unreadable`, for a host's log. Never a secret, a hash or a part of one; absent for a record the table
+  itself could not read. A caller that builds `AccountInfo` without `..AccountInfo::default()` must name it.
 - **`coqui-access-ldap`'s settings mark what decides who receives `bind_password`** (`url`, `start_tls`, `ca_file`,
   `allow_cleartext_password`), so a host using guatiao's `unredact` asks for the password again when one of them changed.
 - **`coqui_access_claims::forwarded` reads the RFC 7239 `Forwarded` header, ports, the scheme and the host.**
@@ -254,6 +262,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per challenge the flood left.
 
 ### Changed
+
+- **One bad record closes its own account, not everybody's**, in the password, key, one-time code, passkey and certificate
+  providers. A record that reads and fails the provider's check (a damaged hash, a name too long) refused the whole table, at
+  start-up and while running, and nobody signed in. It is now held and unreadable, as one that does not decode is: listed by
+  `accounts()` with its reason, "could not find out" to whoever asks for it, never written over, taken away by `remove`.
+  Accounts that share a name, an id, a key or a pin are all closed. Too many records, and a file that does not parse, are
+  still errors for the whole table, and what is written is checked as before.
+- **Passkey accounts that share an id are closed**; the id is the user handle a sign-in with no name goes by, and two of them
+  were not looked for.
+- **`Records::find` answers `Unreadable` when what is asked for holds for a record set aside**, whoever else it holds for. The
+  default `Table::get` and `Table::update_one` answer `Unreadable`, and `put_new` `Taken`, for a key several records have,
+  where they took the first. `FileTable::replace` is one write and takes every record of that key.
+- **A reset of a one-time code account that cannot be used keeps it disabled when it was, and its owner; a passkey reset of
+  one that is disabled is refused** (`error::disabled()`), since it removes the account whole.
 
 - **`coqui-access-proxy` is built on `coqui_access_claims::forwarded`.** Its settings, defaults (`certificate_encoding` stays `pem-url`)
   and verdicts stand, except that every certificate of a forwarded chain must parse (a chain with one that does not is `Invalid`), a

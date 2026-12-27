@@ -260,6 +260,7 @@ fn an_unreadable_account_says_so_and_a_read_one_writes_nothing() {
     };
     let map = Map::try_from(read.to_value().unwrap()).unwrap();
     assert_eq!(map.get("unreadable"), None, "left out when absent");
+    assert_eq!(map.get("unreadable_reason"), None);
     assert!(!read.is_unreadable());
     let lost = AccountInfo::unreadable_at("bob");
     assert!(lost.is_unreadable());
