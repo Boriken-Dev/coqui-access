@@ -127,7 +127,7 @@ combination, `Argon2Params::new` and making a hash do.
 | `flow` | `Flow`, `FlowLimits`, `WaitingRecord`, `Waiting`, `Trying`, `Stepped`, `Found`, `Tried`, `Next`, `FlowError`, `OtherPerson`. |
 | `session` | `Sessions`, `SessionLimits`, `SignedIn`, `Marks`, `Session`, `SessionRecord`, `StandingSession`, `Checked`, `Which`, `SessionError`. |
 | `cookie` | `SessionCookie`, `own_page`. |
-| `pairing` | `Pairings`, `PairingLimits`, `Approvers`, `PairingRecord`, `About`, `Approver`, `Stands`, `Asking`, `Asked`, `Offered`, `Request`, `State`, `Lookup`, `Polled`, `Approved`, `Code`, `PairingError`, `link`. |
+| `pairing` | `Pairings`, `PairingLimits`, `Approvers`, `PairingRecord`, `About`, `Approver`, `Stands`, `Asking`, `Asked`, `Offered`, `Request`, `State`, `Lookup`, `Polled`, `Approved`, `Code`, `PairingError`, `link`, `offer_link`. |
 | `cache` | Feature `cache`. `Cached`, `CacheOptions`, `CacheSetting`, `DEFAULT_TTL`, `DEFAULT_NEGATIVE_TTL`, `DEFAULT_MAX_ENTRIES`. |
 | `file` | Feature `file`. `FileTable`, `Codec`, `CodecError`, `Source`, `FileSource`, `DEFAULT_MAX_BYTES`, `write_private`, `read_bounded`, `stamp`, `Stamp`. |
 

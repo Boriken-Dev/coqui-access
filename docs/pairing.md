@@ -1,0 +1,84 @@
+# Signing a device in from another one
+
+A television has no keyboard worth typing a password on. `coqui_access_kit::pairing` lets a
+person who is already signed in somewhere approve it instead. The device is signed in as the
+person who approved, by that approval and nothing else.
+
+There are two directions:
+
+| Who starts | What is shown | What the person does |
+| --- | --- | --- |
+| The device (a television) | a short code, and a QR code of `link(page, code)` | opens the page signed in, types the code or scans it, sees who asks, approves |
+| The person's page | a QR code of `offer_link(page, offer)` | scans it with the telephone, compares the code on both screens, approves on the page |
+
+## What allows it
+
+The sign-in it makes has one step, the method `approved`, whose provider is `asked` or
+`offered` after the direction. A deployment that writes [sign-in rules](sign-in.md#the-rules-provider)
+says where that is enough:
+
+```toml
+[[sign_in_policy.config.rule]]
+allow = [["password"], ["approved"]]
+```
+
+A rule that does not name `approved` never completes with it.
+
+A session made this way may not approve another device by default. `PairingLimits::approvers`
+set to `offered` lets a telephone that scanned a page's offer do so, and `any` every device,
+televisions too. A program's session never may.
+
+## What the host does
+
+The library has no routes. The host gives each call one of its own, over TLS:
+
+| Caller | Call | Answers |
+| --- | --- | --- |
+| Device | `ask(about)` | `Asked`: a token, a code to show, how long it lasts; or `Full` |
+| Device | `take(offer, about)` | `Asked` with a comparison code to show; `None` when the offer is gone or was taken |
+| Device | `poll(token, stands)` | `Waiting`, `Approved` once, `Denied` or `Gone` |
+| Device | `cancel(token)` | the request is over |
+| Person | `find(by, from, code)` | the request behind a typed code |
+| Person | `offer(by)`, `request(by, id)` | an offer, and which device took it |
+| Person | `approve(by, request)`, `deny(by, request)` | whether it was still open |
+
+When `poll` answers `Approved`, the host
+
+1. looks the person up again and asks the [sign-in policy](sign-in.md), with the steps in
+   `approved.signed_in`;
+2. issues an ordinary session with `Sessions::issue`;
+3. calls `signed_in` with the session's id, so that the approving page can say that it is done;
+4. sends the device its session, never the `Approved` value itself.
+
+An answer that is lost on the way is not repeated: the device starts again.
+
+## What the pages have to show
+
+- **The page a person approves on shows the device's name, its address and its code, and asks
+  whether that code is on their own screen.** Somebody can start on a device of their own and
+  send another person the link. The name is only what the device says of itself.
+- **Whoever sees an offer can take it.** The device that took it shows a comparison code
+  (`Asked::compare`), the page shows the same (`Request::compare`), and the person approves
+  only if both agree.
+- A device whose `take` answers `None` says that somebody else may have taken the offer, and
+  that the person should refuse it on the page.
+
+## What to keep secret
+
+- The token belongs to the device alone: in the body of a request, never in an address or a log.
+- An offer's link is a secret until the offer ends. It carries the offer behind the `#`, which a
+  browser sends to no server.
+- The calls that change something for a signed-in person check the request's origin
+  (`cookie::own_page`), and so does a polling route that sets a cookie.
+
+## Time
+
+A device's clock may be wrong by years. It counts from `Asked::left_s`, the seconds left when
+the server answered, and never compares `Asked::ends` with its own clock. A request lasts five
+minutes by default (`lasts_s`), and a device asks again every three seconds (`again_s`).
+
+## A device written in Dart
+
+The package `coqui_access` (`bindings/dart/coqui_access`) is the device's side: it asks or
+takes, polls, counts down and reads scanned links, over requests the application makes. Its
+README has a whole example. The kit's example `pairing_server` is a host to try it against.

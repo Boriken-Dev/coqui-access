@@ -11,13 +11,15 @@ gateway) follows so that every consumer behaves alike; the shared vectors under
 
 | Group | Words |
 | --- | --- |
-| Methods | `password`, `certificate`, `proxy`, `key`, `totp`, `recovery_code`, `passkey` |
+| Methods | `password`, `certificate`, `proxy`, `key`, `totp`, `recovery_code`, `passkey`, `approved` |
 | Purposes | `sign_in`, `resume` (a session that exists is checked again; `done` holds the steps it was opened with), `enrol` (a signed-in person sets up a second step of their own), `enrol_first` (a sign-in that has passed some steps, with no session yet, asks to set up the step it is waiting for) |
 | Clients | `browser`, `app`, `api` |
 
 `totp` and `recovery_code` check a code against an account an earlier step already named, so a
 policy never offers them before one has (`coqui_access::methods::NEEDS_ACCOUNT`). `passkey` names its own
-account and is offered from the start. A policy may use method words of its own.
+account and is offered from the start. `approved` is the step of a device that a signed-in person
+approved from another one ([Signing a device in](pairing.md)): nobody types it, so a sign-in page has
+no field for it. A policy may use method words of its own.
 
 ## What the consumer asks
 

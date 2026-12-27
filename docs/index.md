@@ -48,6 +48,8 @@ a CA.
 
 [Sign-in policy](sign-in.md) is the contract a consumer follows to decide which methods a
 sign-in may use from where it is made, and when to ask for a second step.
+[Signing a device in from another one](pairing.md) says how a person who is signed in approves a
+television or a telephone.
 [Binding to a directory](ldap.md) says how the LDAP provider binds (password, Kerberos, NTLM, client
 certificate) and what each asks of the server and the build.
 [Kerberos sign-in](negotiate.md) says how the Negotiate provider takes a ticket, what it checks and what

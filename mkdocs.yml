@@ -30,6 +30,7 @@ nav:
   - Home: index.md
   - Access control lists: acl.md
   - Sign-in policy: sign-in.md
+  - Signing a device in: pairing.md
   - Credential to account: identity.md
   - Binding to a directory: ldap.md
   - Kerberos sign-in: negotiate.md
