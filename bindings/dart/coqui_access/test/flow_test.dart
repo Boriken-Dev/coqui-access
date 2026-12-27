@@ -391,17 +391,6 @@ void main() {
       await clock.seconds(10);
       expect((tv.last as PairingFailed).shown, same(shown));
     });
-
-    test('shows no time when the host sent none', () async {
-      host.answer(
-        ask: () => asked(leftS: null),
-        poll: () => throw Exception('no network'),
-      );
-      final tv = await television();
-      expect((tv.last as PairingCodeShown).until, isNull);
-      await clock.seconds(3600);
-      expect((tv.last as PairingFailed).shown, isA<PairingCodeShown>());
-    });
   });
 
   test('no toString shows a code, a token or what the host sent', () async {
@@ -433,7 +422,7 @@ void main() {
       ..add(Asked.fromData(taken()))
       ..add(Asking.fromData(asked()))
       ..add(Polled.fromData(approved()))
-      ..add(readPairingLink(pairingLink('https://host/', offer))!)
+      ..add(readPairingLink(pairingOfferLink('https://host/', offer))!)
       ..add(readPairingLink(pairingLink('https://host/', 'ABC123'))!);
     for (final reply in [
       {...asked(), 'ends': token},

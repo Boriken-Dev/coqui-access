@@ -8,6 +8,7 @@
         "code": "7Q2X9K",
         "ends": 1700000300,
         "kind": "asked",
+        "left_s": 300,
         "token": "0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       }
     },
@@ -30,6 +31,7 @@
         "again_s": 3,
         "compare": "M4T7",
         "ends": 1700000300,
+        "left_s": 300,
         "token": "0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       }
     },
@@ -82,8 +84,8 @@
       "page": "https://host/pair"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/pair#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/pair#offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/pair"
     },
     {
@@ -92,8 +94,8 @@
       "page": "https://host/app/pair/"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/app/pair/#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/app/pair/#offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/app/pair/"
     },
     {
@@ -102,8 +104,8 @@
       "page": "https://host/pair?lang=es"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/pair?lang=es#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/pair?lang=es#offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/pair?lang=es"
     },
     {
@@ -112,8 +114,8 @@
       "page": "https://host/#/pair"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/#/pair?code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/#/pair"
     },
     {
@@ -122,8 +124,8 @@
       "page": "https://host/#/pair?from=tv"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/#/pair?from=tv&code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?from=tv&offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/#/pair?from=tv"
     },
     {
@@ -132,8 +134,8 @@
       "page": "https://host/pair#"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/pair#code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/pair#offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/pair#"
     },
     {
@@ -142,8 +144,8 @@
       "page": "https://host/#/pair?"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/#/pair?code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/#/pair?"
     },
     {
@@ -152,8 +154,8 @@
       "page": "https://host/#/pair?from=tv&"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/#/pair?from=tv&code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?from=tv&offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/#/pair?from=tv&"
     },
     {
@@ -162,8 +164,8 @@
       "page": "https://host/#section"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/#section?code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#section?offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/#section"
     },
     {
@@ -172,9 +174,19 @@
       "page": "https://host/#/pair?code=OLD"
     },
     {
-      "code": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "link": "https://host/#/pair?code=OLD&code=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "link": "https://host/#/pair?code=OLD&offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "page": "https://host/#/pair?code=OLD"
+    },
+    {
+      "code": "7Q2X9K",
+      "link": "https://host/#/pair?offer=OLD&code=7Q2X9K",
+      "page": "https://host/#/pair?offer=OLD"
+    },
+    {
+      "link": "https://host/#/pair?offer=OLD&offer=fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "page": "https://host/#/pair?offer=OLD"
     }
   ]
 }

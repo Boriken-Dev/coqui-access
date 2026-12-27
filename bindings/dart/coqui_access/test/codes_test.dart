@@ -24,14 +24,15 @@ void main() {
     _ => null,
   };
 
-  test('a scanned link gives its code or offer back', () {
+  test('a scanned link gives its code or offer back, by its name', () {
     expect(code('https://host/pair#code=ABC123'), 'ABC123');
     expect(code('https://host/#/pair?from=tv&code=ABC123'), 'ABC123');
     expect(code('https://host/#/pair?code=OLD&code=ABC123'), 'ABC123');
     expect(code('https://host/#code=ABC123&more=1'), 'ABC123');
     expect(offered('https://host/pair#offer=xyz'), 'xyz');
-    expect(offered('https://host/pair#code=$offer'), offer);
-    expect(offered('https://host/pair#offer=$offer'), offer);
+    expect(offered('https://host/pair#offer=ABC123'), 'ABC123');
+    expect(code('https://host/pair#code=$offer'), offer);
+    expect(offered(pairingOfferLink('https://host/#/pair', offer)), offer);
   });
 
   test('a link carrying neither is nothing', () {

@@ -107,7 +107,7 @@ void main() {
     final before = DateTime.now();
     final shown = await next<PairingCodeShown>(tv);
     expect(shown.code, hasLength(6));
-    final left = shown.until!.difference(before);
+    final left = shown.until.difference(before);
     expect(left.inSeconds, inInclusiveRange(295, 310));
 
     // The person types what the screen says.
@@ -172,7 +172,7 @@ void main() {
     /// The offer as the telephone's camera gets it, through the QR code.
     Future<(String, Object?)> offered(Host host) async {
       final made = await host.person('offer', {}) as Map<String, Object?>;
-      final link = pairingLink(
+      final link = pairingOfferLink(
         'https://host.example/pair',
         made['offer']! as String,
       );
@@ -185,7 +185,7 @@ void main() {
       final (offer, id) = await offered(host);
       final phone = listen(Pairing(send: host.send).take(offer, 'Telephone'));
       final shown = await next<PairingCompareShown>(phone);
-      expect(shown.until, isNotNull);
+      expect(shown.until.isAfter(DateTime.now()), isTrue);
       final request = await host.request(id);
       expect(request!['device'], 'Telephone');
       expect(request['compare'], shown.compare);

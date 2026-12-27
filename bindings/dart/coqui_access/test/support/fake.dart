@@ -121,22 +121,22 @@ Map<String, Object?> asked({
   String code = 'ABC123',
   String withToken = token,
   int againS = 3,
-  int? leftS = 300,
+  int leftS = 300,
 }) => {
   'kind': 'asked',
   'token': withToken,
   'code': code,
   'ends': 1700000300,
   'again_s': againS,
-  'left_s': ?leftS,
+  'left_s': leftS,
 };
 
-Map<String, Object?> taken({int? leftS = 300}) => {
+Map<String, Object?> taken() => {
   'token': token,
   'compare': 'M4T7',
   'ends': 1700000300,
   'again_s': 3,
-  'left_s': ?leftS,
+  'left_s': 300,
 };
 
 Map<String, Object?> full([int seconds = 42]) => {

@@ -19,7 +19,8 @@
 //! code ([`Asked::compare`]) and shows it. The approving page shows [`Request::compare`] and
 //! asks whether the device in the person's hand shows the same. A device whose
 //! [`Pairings::take`] answers `None` tells the person that somebody else may have taken the
-//! offer, and to refuse it.
+//! offer, and to refuse it. An offer's link ([`offer_link`]) is a secret until the offer
+//! ends.
 //!
 //! ```
 //! use std::sync::Arc;
@@ -27,7 +28,7 @@
 //! use coqui_access::{Factor, methods};
 //! use coqui_access_kit::MemoryTable;
 //! use coqui_access_kit::pairing::{
-//!     About, Approver, Asking, Lookup, PairingLimits, Pairings, Polled, link,
+//!     About, Approver, Asking, Lookup, PairingLimits, Pairings, Polled, link, offer_link,
 //! };
 //! use coqui_access_kit::session::{Checked, SessionLimits, Sessions, SignedIn};
 //!
@@ -63,6 +64,8 @@
 //!
 //! // The other direction: Ana's page offers, a telephone scans and takes, the page approves.
 //! let offered = pairings.offer(&ana)?;
+//! let qr = offer_link("https://host.example/pair", &offered.offer);
+//! assert!(qr.starts_with("https://host.example/pair#offer="));
 //! let telephone = About { name: "Ana's telephone", address: None };
 //! let asked = pairings.take(&offered.offer, telephone)?.expect("nobody took it yet");
 //! let request = pairings.request(&ana, &offered.id)?.expect("it is Ana's offer");
@@ -406,6 +409,9 @@ pub struct Asked {
     pub compare: Option<Code>,
     /// When the request ends, in Unix seconds.
     pub ends: i64,
+    /// How many seconds the request lasts from when this was answered, `ends` less the
+    /// server's clock. The device's clock may be wrong, so it counts from this.
+    pub left_s: u64,
     /// How often to ask, in seconds.
     pub again_s: u32,
 }
@@ -415,6 +421,7 @@ impl fmt::Debug for Asked {
         formatter
             .debug_struct("Asked")
             .field("ends", &self.ends)
+            .field("left_s", &self.left_s)
             .field("again_s", &self.again_s)
             .finish_non_exhaustive()
     }
@@ -1023,6 +1030,7 @@ impl Pairings {
                     code: Some(Code(code)),
                     compare: None,
                     ends: held.ends,
+                    left_s: seconds_left(held.ends, now),
                     again_s: self.limits.again_s,
                 }));
                 Ok(TableChange {
@@ -1127,6 +1135,7 @@ impl Pairings {
             code: None,
             compare: Some(Code(compare.clone())),
             ends,
+            left_s: seconds_left(ends, now),
             again_s: self.limits.again_s,
         }))
     }
@@ -1521,13 +1530,28 @@ impl Pairings {
 /// server or proxy is sent. `page` is the application's own address, path and query included;
 /// one with a fragment keeps it, and `code` joins it.
 pub fn link(page: &str, code: &str) -> String {
+    in_fragment(page, "code", code)
+}
+
+/// What the QR code of an offer holds: `page` carrying the text of [`Pairings::offer`] in its
+/// fragment, by the rules of [`link`]. The link is a secret until the offer ends.
+pub fn offer_link(page: &str, offer: &str) -> String {
+    in_fragment(page, "offer", offer)
+}
+
+fn in_fragment(page: &str, name: &str, value: &str) -> String {
     let joint = match page.split_once('#') {
         None => "#",
         Some((_, fragment)) if fragment.is_empty() || fragment.ends_with(['?', '&']) => "",
         Some((_, fragment)) if fragment.contains('?') => "&",
         Some(_) => "?",
     };
-    format!("{page}{joint}code={code}")
+    format!("{page}{joint}{name}={value}")
+}
+
+/// Whole seconds from `now` to `ends`; none once it is past.
+fn seconds_left(ends: i64, now: i64) -> u64 {
+    u64::try_from(ends.saturating_sub(now)).unwrap_or(0)
 }
 
 fn person_of<'a>(by: &Approver<'a>) -> Result<&'a str, PairingError> {

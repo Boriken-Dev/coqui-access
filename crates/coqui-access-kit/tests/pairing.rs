@@ -197,6 +197,7 @@ fn a_device_asks_and_a_person_approves(factory: &dyn StoreFactory<PairingRecord>
 
     let asked = rig.ask(ip("192.0.2.7"));
     assert_eq!(asked.ends, START + 300);
+    assert_eq!(asked.left_s, 300);
     assert_eq!(asked.again_s, 3);
     assert_eq!(code_of(&asked).len(), 6);
     assert_eq!(
@@ -283,12 +284,15 @@ fn an_offer_is_taken_once_and_approved(factory: &dyn StoreFactory<PairingRecord>
     );
 
     let telephone = device("telephone", ip("2001:db8::1"));
+    rig.advance(40);
     let asked = rig
         .pairings
         .take(&offered.offer, telephone)
         .unwrap()
         .unwrap();
     assert_eq!(asked.code, None);
+    // The request ends when the offer did: what is left counts from the take.
+    assert_eq!((asked.ends, asked.left_s), (START + 300, 260));
     assert!(
         rig.pairings
             .take(&offered.offer, telephone)

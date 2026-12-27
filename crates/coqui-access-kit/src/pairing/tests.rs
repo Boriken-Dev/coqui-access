@@ -152,5 +152,7 @@ fn link_puts_the_code_in_the_fragment() {
         ("https://host/#/pair?", "https://host/#/pair?code=ABC123"),
     ] {
         assert_eq!(link(page, "ABC123"), linked, "{page}");
+        let offered = linked.replace("code=", "offer=");
+        assert_eq!(offer_link(page, "ABC123"), offered, "{page}");
     }
 }

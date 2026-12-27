@@ -53,7 +53,7 @@ final class Asked {
     this.compare,
     required this.ends,
     required this.againS,
-    this.leftS,
+    required this.leftS,
   });
 
   /// Reads a route's `Asked`; [what] names the route in a refusal.
@@ -65,7 +65,7 @@ final class Asked {
       compare: _textOrNone(map, 'compare', what),
       ends: _number(map, 'ends', what),
       againS: _number(map, 'again_s', what),
-      leftS: map['left_s'] == null ? null : _number(map, 'left_s', what),
+      leftS: _number(map, 'left_s', what),
     );
   }
 
@@ -86,10 +86,9 @@ final class Asked {
   /// How often to ask, in seconds.
   final int againS;
 
-  /// How many seconds the request still lasts, by the server's clock. Not a
-  /// field of `Asked`: the host adds it to the reply, as `ends` less its own
-  /// time now. `null` when it does not.
-  final int? leftS;
+  /// How many seconds the request lasts from when the host answered, by the
+  /// server's clock. The device's clock may be wrong, so it counts from this.
+  final int leftS;
 
   @override
   String toString() => 'Asked(ends: $ends, againS: $againS, leftS: $leftS)';

@@ -44,7 +44,7 @@ void main() {
           expect(asked.compare, isNull);
           expect(asked.ends, reply['ends']);
           expect(asked.againS, reply['again_s']);
-          expect(asked.leftS, isNull, reason: 'the host adds it');
+          expect(asked.leftS, reply['left_s']);
         case AskingFull(:final againIn):
           expect(againIn, Duration(seconds: c['again_in_s'] as int));
       }
@@ -66,6 +66,7 @@ void main() {
       expect(asked.compare, reply['compare']);
       expect(asked.compare, isNotNull);
       expect(asked.token, reply['token']);
+      expect(asked.leftS, reply['left_s']);
     }
     expect((taken, none), (1, 1));
   });
@@ -88,24 +89,27 @@ void main() {
     expect(seen, {PolledWaiting, PolledApproved, PolledDenied, PolledGone});
   });
 
-  test('a link is made as the kit makes it, and read back', () {
+  test('links are made as the kit makes them, and read back', () {
     final links = (cases['links'] as List).cast<Map<String, Object?>>();
-    expect(links.length, greaterThan(10));
+    var codes = 0, offers = 0;
     for (final c in links) {
       final page = c['page'] as String;
-      final carried = c['code'] as String;
       final link = c['link'] as String;
-      expect(pairingLink(page, carried), link, reason: page);
-      switch (readPairingLink(link)) {
-        case ScannedCode(:final code):
-          expect(code, carried, reason: link);
-          expect(carried, isNot(contains('.')));
-        case ScannedOffer(:final offer):
-          expect(offer, carried, reason: link);
-          expect(carried, contains('.'));
-        case null:
-          fail('nothing read from $link');
+      final read = readPairingLink(link);
+      switch (c) {
+        case {'code': final String carried}:
+          codes++;
+          expect(pairingLink(page, carried), link, reason: page);
+          expect((read as ScannedCode).code, carried, reason: link);
+        case {'offer': final String carried}:
+          offers++;
+          expect(pairingOfferLink(page, carried), link, reason: page);
+          expect((read as ScannedOffer).offer, carried, reason: link);
+        default:
+          fail('a link case carrying neither: $c');
       }
     }
+    expect(codes, greaterThan(5));
+    expect(offers, codes);
   });
 }

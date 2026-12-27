@@ -23,7 +23,15 @@ String formatPairingCode(String code) {
 /// fragment, which no server or proxy is sent. [page] is the application's own
 /// address, path and query included; one with a fragment keeps it, and [code]
 /// joins it. The same as `coqui_access_kit::pairing::link`.
-String pairingLink(String page, String code) {
+String pairingLink(String page, String code) => _inFragment(page, 'code', code);
+
+/// What the QR code of an offer holds: [page] carrying [offer] in its fragment,
+/// by the rules of [pairingLink]. The link is a secret until the offer ends.
+/// The same as `coqui_access_kit::pairing::offer_link`.
+String pairingOfferLink(String page, String offer) =>
+    _inFragment(page, 'offer', offer);
+
+String _inFragment(String page, String name, String value) {
   final hash = page.indexOf('#');
   final String joint;
   if (hash < 0) {
@@ -36,7 +44,7 @@ String pairingLink(String page, String code) {
         ? '&'
         : '?';
   }
-  return '$page${joint}code=$code';
+  return '$page$joint$name=$value';
 }
 
 /// What a scanned link carries.
@@ -71,12 +79,10 @@ final class ScannedOffer extends ScannedPairing {
 // The longest text the host reads as a code or an offer.
 const _longest = 256;
 
-// A record's id and a secret: no code has this form.
-final _offerForm = RegExp(r'^[0-9a-fA-F]{32}\..+$');
-
-/// The code or offer in the fragment of [link], as [pairingLink] puts it there:
-/// the last `code=` or `offer=` of the fragment, which is an offer when it is
-/// named so or has an offer's form. `null` when the fragment carries neither.
+/// The code or offer in the fragment of [link], as [pairingLink] and
+/// [pairingOfferLink] put it there: the last `code=` or `offer=` of the
+/// fragment, a code or an offer as that name says. `null` when the fragment
+/// carries neither.
 ScannedPairing? readPairingLink(String link) {
   final hash = link.indexOf('#');
   if (hash < 0) return null;
@@ -87,9 +93,7 @@ ScannedPairing? readPairingLink(String link) {
     if (name != 'code' && name != 'offer') continue;
     final value = part.substring(equals + 1);
     if (value.isEmpty || value.length > _longest) return null;
-    return name == 'offer' || _offerForm.hasMatch(value)
-        ? ScannedOffer(value)
-        : ScannedCode(value);
+    return name == 'offer' ? ScannedOffer(value) : ScannedCode(value);
   }
   return null;
 }

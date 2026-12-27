@@ -20,7 +20,7 @@ void main() {
   });
 
   test('a reply short of a field is refused by its name', () {
-    for (final field in ['token', 'ends', 'again_s']) {
+    for (final field in ['token', 'ends', 'left_s', 'again_s']) {
       expect(
         () => Asked.fromData({...asked()}..remove(field)),
         throwsA(

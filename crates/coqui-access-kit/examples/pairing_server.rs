@@ -24,11 +24,11 @@ use std::time::Duration;
 
 use coqui_access::guatiao::{ToValue, Walk};
 use coqui_access::{Factor, methods};
+use coqui_access_kit::MemoryTable;
 use coqui_access_kit::pairing::{
-    About, Approver, Asked, Asking, PairingError, PairingLimits, Pairings, Polled, Request,
+    About, Approver, PairingError, PairingLimits, Pairings, Polled, Request,
 };
 use coqui_access_kit::session::{Checked, SessionLimits, Sessions, SignedIn, StandingSession};
-use coqui_access_kit::{MemoryTable, unix_now};
 use guatiao_serde::{Presentation, Walked, from_deserializer};
 use serde_json::{Value as Json, json};
 
@@ -215,12 +215,6 @@ fn text<'a>(body: &'a Json, key: &str) -> Result<&'a str, (u16, String)> {
         .ok_or_else(|| (400, format!("no text `{key}`")))
 }
 
-/// What `asked` still lasts, which the device cannot tell from `ends` by its own clock.
-fn with_time_left(mut reply: Json, asked: &Asked) -> Json {
-    reply["left_s"] = json!(asked.ends.saturating_sub(unix_now()).max(0));
-    reply
-}
-
 fn route(host: &Host, call: &Call, from: IpAddr) -> Answer {
     let body: Json =
         serde_json::from_slice(&call.body).map_err(|_| (400, "the body is not JSON".to_owned()))?;
@@ -232,21 +226,13 @@ fn route(host: &Host, call: &Call, from: IpAddr) -> Answer {
     match call.path.as_str() {
         "/pairing/ask" => {
             let asking = pairings.ask(about(text(&body, "name")?)).map_err(failed)?;
-            let reply = written(&asking)?;
-            Ok(match &asking {
-                Asking::Asked(asked) => with_time_left(reply, asked),
-                Asking::Full { .. } => reply,
-            })
+            written(&asking)
         }
         "/pairing/take" => {
             let taken = pairings
                 .take(text(&body, "offer")?, about(text(&body, "name")?))
                 .map_err(failed)?;
-            let reply = written(&taken)?;
-            Ok(match &taken {
-                Some(asked) => with_time_left(reply, asked),
-                None => reply,
-            })
+            written(&taken)
         }
         "/pairing/poll" => {
             let token = text(&body, "token")?;

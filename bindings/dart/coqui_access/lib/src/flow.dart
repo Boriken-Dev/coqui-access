@@ -169,10 +169,8 @@ final class _Run {
   /// When the code of [asked] ends on the device's clock, also arming the
   /// timer that takes it off the screen. `ends` is never compared with the
   /// device's clock.
-  DateTime? _until(Asked asked) {
-    final leftS = asked.leftS;
-    if (leftS == null) return null;
-    final left = Duration(seconds: leftS < 0 ? 0 : leftS);
+  DateTime _until(Asked asked) {
+    final left = Duration(seconds: asked.leftS < 0 ? 0 : asked.leftS);
     _deadline = clock.elapsed() + left;
     _expiry = clock.timer(left, _expired);
     return clock.now().add(left);

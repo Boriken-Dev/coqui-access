@@ -16,9 +16,9 @@ final class PairingCodeShown extends PairingState {
   /// The code, without dashes: see `formatPairingCode`.
   final String code;
 
-  /// When the code ends, on the device's own clock, from what the host said was
-  /// left; `null` when the host said nothing.
-  final DateTime? until;
+  /// When the code ends, on the device's own clock, counted from what the host
+  /// said was left.
+  final DateTime until;
 
   @override
   String toString() => 'PairingCodeShown(until: $until)';
@@ -34,7 +34,7 @@ final class PairingCompareShown extends PairingState {
   final String compare;
 
   /// As [PairingCodeShown.until].
-  final DateTime? until;
+  final DateTime until;
 
   @override
   String toString() => 'PairingCompareShown(until: $until)';

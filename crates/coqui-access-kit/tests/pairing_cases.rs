@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use coqui_access::guatiao::{FromValue, Value};
-use coqui_access_kit::pairing::{Approved, Asked, Asking, Code, Polled, link};
+use coqui_access_kit::pairing::{Approved, Asked, Asking, Code, Polled, link, offer_link};
 use coqui_access_kit::session::SignedIn;
 use guatiao_serde::{Presentation, Walked};
 use serde_json::{Value as Json, json};
@@ -37,6 +37,7 @@ fn answers() -> Vec<Json> {
         code: Some(code("7Q2X9K")),
         compare: None,
         ends: ENDS,
+        left_s: 300,
         again_s: 3,
     };
     let taken = Asked {
@@ -89,12 +90,12 @@ fn links() -> Vec<Json> {
         "https://host/#/pair?from=tv&",
         "https://host/#section",
         "https://host/#/pair?code=OLD",
+        "https://host/#/pair?offer=OLD",
     ];
     let mut cases = Vec::new();
     for page in pages {
-        for carried in ["7Q2X9K", OFFER] {
-            cases.push(json!({"page": page, "code": carried, "link": link(page, carried)}));
-        }
+        cases.push(json!({"page": page, "code": "7Q2X9K", "link": link(page, "7Q2X9K")}));
+        cases.push(json!({"page": page, "offer": OFFER, "link": offer_link(page, OFFER)}));
     }
     cases
 }
