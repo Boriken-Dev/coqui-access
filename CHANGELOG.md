@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui-access-ldap`'s settings mark what decides who receives `bind_password`** (`url`, `start_tls`, `ca_file`,
+  `allow_cleartext_password`), so a host using guatiao's `unredact` asks for the password again when one of them changed.
 - **`coqui_access_claims::forwarded` reads the RFC 7239 `Forwarded` header, ports, the scheme and the host.**
   `address_header = "forwarded"` is walked from the right over each element's `for` (quoted strings and escapes, several
   headers as one list). A hop in either kind of header may carry a port (`192.0.2.1:4711`, `[2001:db8::1]:4711`). A hop
