@@ -1153,6 +1153,25 @@ fn an_import_ends_at_the_earlier_end_and_refuses_what_has_run_out(
         );
     }
     assert_eq!(table.load().unwrap().records.len(), held);
+
+    // The record alone, for a host that adds it itself: refused the same, and nothing is written.
+    let record = |token: &str, issued, until| {
+        fixed.import_record(digest(token), who(), issued, START, until)
+    };
+    for refused in [
+        record("a", START - 100, Some(START)),
+        record("b", START - 1_000, None),
+        record("d", START + 61, None),
+    ] {
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+    }
+    let carried = record("g", START - 100, None).unwrap();
+    assert_eq!(table.load().unwrap().records.len(), held);
+    table.put_new(carried).unwrap();
+    assert!(stands(&fixed, "g"));
 }
 
 fn a_digest_imported_again_answers_the_session_it_has(factory: &dyn StoreFactory<SessionRecord>) {

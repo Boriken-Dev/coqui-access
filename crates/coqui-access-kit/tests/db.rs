@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 
 use coqui_access::guatiao::{FromValue, ToValue};
 use coqui_access_kit::db::{AccessTables, DbTable, TableNames};
+use coqui_access_kit::session::{Checked, SessionLimits, SessionRecord, Sessions, SignedIn};
 use coqui_access_kit::{Keyed, Sealable, Sealer, SourceError, Table};
 use coqui_db::records::{RecordSchema, Store};
 use coqui_db::testing::TestSchema;
 use coqui_db::{Location, Settings};
+use sha2::Digest;
 
 const POSTGRES: &str = "COQUI_ACCESS_TEST_POSTGRES_URL";
 
@@ -166,6 +168,9 @@ on_both!(
     remove_account_takes_every_kind_by_name_and_id_and_nobody_elses,
     a_sealed_record_opens_only_in_its_place_and_follows_a_changed_key,
     a_sealer_with_no_key_refuses_reads_and_writes,
+    records_of_several_kinds_change_together_or_not_at_all,
+    a_change_of_several_kinds_keeps_each_tables_checks,
+    accounts_and_sessions_are_carried_over_in_one_change,
 );
 
 fn an_unreadable_record_fails_its_own_key_only_and_is_never_written_over(db: &Db) {
@@ -691,4 +696,175 @@ fn mutate_removes_and_puts_atomically_and_rolls_back_on_failure(db: &Db) {
     let kept = keys.load().unwrap();
     assert_eq!(kept.revision, after.revision);
     assert_eq!(kept.records, [account("ana-renamed"), account("ben")]);
+}
+
+fn records_of_several_kinds_change_together_or_not_at_all(db: &Db) {
+    let tables = db.open();
+    let keys = tables.table::<Account>(KEYS);
+    let passwords = tables.table::<Account>(PASSWORDS);
+    let factors = sealed(&tables, FACTORS, &[OLD]);
+    let revisions = || {
+        [
+            keys.load().unwrap().revision.get(),
+            passwords.load().unwrap().revision.get(),
+            factors.load().unwrap().revision.get(),
+        ]
+    };
+    let answer = tables.change(|change| {
+        change.put_new(&keys, &account("ana"))?;
+        change.put(&keys, &account("ben"))?;
+        change.put(&factors, &factor("ana"))?;
+        assert_eq!(change.get(&keys, "ana")?, Some(account("ana")));
+        assert_eq!(change.get(&factors, "ana")?, Some(factor("ana")));
+        assert_eq!(change.get(&passwords, "ana")?, None);
+        Ok(7)
+    });
+    assert_eq!(answer, Ok(7));
+    assert_eq!(revisions(), [1, 0, 1], "once for each kind that changed");
+    assert_eq!(
+        keys.load().unwrap().records,
+        [account("ana"), account("ben")]
+    );
+    let kept = tables.table::<Kept>(FACTORS).get("ana").unwrap().unwrap();
+    assert!(kept.secret.starts_with("aes256gcm1:"), "kept sealed");
+
+    // One operation refused, or an error of the host's own: none of the rest is kept.
+    let refused = tables.change(|change| {
+        change.put(&passwords, &account("cat"))?;
+        assert!(change.remove(&keys, "ben")?);
+        change.put(&factors, &factor("cat"))?;
+        change.put_new(&keys, &account("ana"))
+    });
+    assert_eq!(refused, Err(SourceError::Taken));
+    let stopped: Result<(), _> = tables.change(|change| {
+        change.put(&passwords, &account("cat"))?;
+        Err(SourceError::invalid("the host stops"))
+    });
+    assert_eq!(stopped, Err(SourceError::invalid("the host stops")));
+    assert_eq!(revisions(), [1, 0, 1]);
+    assert_eq!(
+        keys.load().unwrap().records,
+        [account("ana"), account("ben")]
+    );
+    assert!(passwords.load().unwrap().records.is_empty());
+    assert_eq!(factors.get("cat").unwrap(), None);
+
+    // A refusal the host goes on from wrote nothing by itself.
+    tables
+        .change(|change| {
+            assert_eq!(
+                change.put_new(&keys, &account("ana")),
+                Err(SourceError::Taken)
+            );
+            change.put(&passwords, &account("cat"))
+        })
+        .unwrap();
+    assert_eq!(revisions(), [1, 1, 1]);
+
+    // What changes nothing moves no revision.
+    tables
+        .change(|change| {
+            change.put(&keys, &account("ana"))?;
+            assert!(!change.remove(&passwords, "nobody")?);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(revisions(), [1, 1, 1]);
+}
+
+fn a_change_of_several_kinds_keeps_each_tables_checks(db: &Db) {
+    let tables = db.open();
+    let keys = tables.table::<Account>(KEYS).apart_from(&[PASSWORDS]);
+    let passwords = tables.table::<Account>(PASSWORDS).apart_from(&[KEYS]);
+    let pins = tables.table::<Pin>(PINS);
+
+    // Apart from what the same change wrote.
+    let both = tables.change(|change| {
+        change.put(&keys, &account("ana"))?;
+        change.put(&passwords, &account("ana"))
+    });
+    assert_eq!(both, Err(SourceError::Taken));
+    assert!(keys.load().unwrap().records.is_empty());
+
+    let nul = tables.change(|change| {
+        change.put(
+            &pins,
+            &Pin {
+                id: "p1".to_owned(),
+                account: "ana\0".to_owned(),
+            },
+        )
+    });
+    assert!(matches!(nul, Err(SourceError::Invalid(_))));
+
+    let no_key = sealed(&tables, FACTORS, &[]);
+    let unsealed = tables.change(|change| {
+        change.put(&keys, &account("ana"))?;
+        change.put(&no_key, &factor("ana"))
+    });
+    assert!(matches!(unsealed, Err(SourceError::Unavailable(_))));
+    assert!(keys.load().unwrap().records.is_empty());
+
+    // An unreadable record is never written over, only removed first.
+    tables
+        .table::<Stray>(KEYS)
+        .put(Stray {
+            name: "bad".to_owned(),
+        })
+        .unwrap();
+    let over = tables.change(|change| change.put(&keys, &account("bad")));
+    assert_eq!(over, Err(SourceError::Unreadable));
+    let read = tables.change(|change| change.get(&keys, "bad"));
+    assert_eq!(read, Err(SourceError::Unreadable));
+    tables
+        .change(|change| {
+            assert!(change.remove(&keys, "bad")?);
+            change.put_new(&keys, &account("bad"))
+        })
+        .unwrap();
+    assert_eq!(keys.get("bad").unwrap(), Some(account("bad")));
+
+    // A table of another store or of other names is not written through this one.
+    let other = db.open().table::<Account>(KEYS);
+    let foreign = tables.change(|change| change.put(&other, &account("eve")));
+    assert!(
+        matches!(foreign, Err(SourceError::Invalid(_))),
+        "{foreign:?}"
+    );
+    assert_eq!(keys.get("eve").unwrap(), None);
+}
+
+fn accounts_and_sessions_are_carried_over_in_one_change(db: &Db) {
+    let tables = db.open();
+    let accounts = tables.table::<Account>(KEYS);
+    let held = Arc::new(tables.table::<SessionRecord>("test:sessions"));
+    let sessions = Sessions::new(held.clone(), SessionLimits::DEFAULT).unwrap();
+    let token = "a token made elsewhere, of many random bits";
+    let digest: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
+    let now = coqui_access_kit::unix_now();
+    let record = sessions
+        .import_record(
+            digest,
+            SignedIn::new("ana", Vec::new()),
+            now - 10,
+            now,
+            None,
+        )
+        .unwrap();
+    let carry = |name: &str| {
+        tables.change(|change| {
+            change.put(&accounts, &account("ana"))?;
+            match change.put_new(&held, &record) {
+                Ok(()) | Err(SourceError::Taken) => {}
+                Err(other) => return Err(other),
+            }
+            change.put_new(&accounts, &account(name))
+        })
+    };
+    assert_eq!(carry("ana"), Err(SourceError::Taken));
+    assert!(matches!(sessions.check(token).unwrap(), Checked::Gone));
+    carry("ben").unwrap();
+    assert!(matches!(sessions.check(token).unwrap(), Checked::Stands(_)));
+    carry("cat").unwrap();
+    assert_eq!(sessions.list("ana").unwrap().len(), 1);
 }

@@ -671,6 +671,56 @@ impl Sessions {
         seen: i64,
         until: Option<i64>,
     ) -> Result<Session, SessionError> {
+        let (record, run_out) = self.imported(token_sha256, who, issued, seen, until)?;
+        let mut held = None;
+        self.table
+            .update_one(&record.id, &mut |current| {
+                held = current.cloned();
+                Ok((current.is_none() && !run_out).then(|| record.clone()))
+            })
+            .map_err(table_error)?;
+        // A held session is answered whatever this call says of its age.
+        if held.is_none() && run_out {
+            return Err(run_out_already());
+        }
+        let record = held.unwrap_or(record);
+        let seen = record.seen;
+        Ok(record.into_session(seen))
+    }
+
+    /// The record [`Sessions::import`] would add, for a host that adds it itself, with records
+    /// of other kinds in one transaction (`AccessTables::change`). Nothing is read or written:
+    /// add it with `put_new`, whose [`SourceError::Taken`] is a session already held, to be left
+    /// as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Refused`] as [`Sessions::import`], and for a session that has already run
+    /// out whether or not one is held.
+    pub fn import_record(
+        &self,
+        token_sha256: [u8; 32],
+        who: SignedIn,
+        issued: i64,
+        seen: i64,
+        until: Option<i64>,
+    ) -> Result<SessionRecord, SessionError> {
+        let (record, run_out) = self.imported(token_sha256, who, issued, seen, until)?;
+        if run_out {
+            return Err(run_out_already());
+        }
+        Ok(record)
+    }
+
+    /// The record a carried-over token is kept as, and whether it has run out already.
+    fn imported(
+        &self,
+        token_sha256: [u8; 32],
+        who: SignedIn,
+        issued: i64,
+        seen: i64,
+        until: Option<i64>,
+    ) -> Result<(SessionRecord, bool), SessionError> {
         check_person(&who.person)?;
         let now = (self.clock)();
         if issued > now.saturating_add(CLOCK_SKEW_S) {
@@ -684,7 +734,7 @@ impl Sessions {
         let seen = seen.max(issued).min(now);
         let (id, secret_hash) = imported_keys(&HEXLOWER.encode(&token_sha256));
         let record = SessionRecord {
-            id: id.clone(),
+            id,
             secret_hash,
             signed_in: who,
             issued,
@@ -693,22 +743,7 @@ impl Sessions {
             order: Some(order_stamp()),
         };
         let run_out = !record_alive_with(&record, now, None, self.limits.idle_s);
-        let mut held = None;
-        self.table
-            .update_one(&id, &mut |current| {
-                held = current.cloned();
-                Ok((current.is_none() && !run_out).then(|| record.clone()))
-            })
-            .map_err(table_error)?;
-        // A held session is answered whatever this call says of its age.
-        if held.is_none() && run_out {
-            return Err(SessionError::Refused(
-                "the session has already run out".to_owned(),
-            ));
-        }
-        let record = held.unwrap_or(record);
-        let seen = record.seen;
-        Ok(record.into_session(seen))
+        Ok((record, run_out))
     }
 
     /// Removes what has run out of the person `new` belongs to, and their sessions of its kind past
@@ -1084,6 +1119,10 @@ fn record_alive_with(
         }
     }
     true
+}
+
+fn run_out_already() -> SessionError {
+    SessionError::Refused("the session has already run out".to_owned())
 }
 
 fn check_person(person: &str) -> Result<(), SessionError> {
