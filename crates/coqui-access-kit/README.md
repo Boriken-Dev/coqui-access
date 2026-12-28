@@ -66,7 +66,7 @@ cargo add coqui-access-kit --git https://github.com/Boriken-Dev/coqui-access
 | Feature | Adds | Needed for | Default |
 | --- | --- | --- | --- |
 | `file` | `serde`, `guatiao-serde` (no format) | `FileTable`, `Codec`, `Source`, private writes, bounded reads, stamps | no |
-| `db` | `coqui-db` (`records`, `databases`: SQLite bundled, needs a C compiler, and PostgreSQL) | `AccessTables`, `DbTable`, `remove_account` | no |
+| `db` | `coqui-db` (`records`, `databases`: SQLite bundled, needs a C compiler, and PostgreSQL) | `AccessTables`, `AccessChange`, `DbTable`, `remove_account` | no |
 | `cache` | `moka` (`sync`) | `Cached`, `CacheOptions`, `CacheSetting`: lookups and decisions kept a few seconds | no |
 
 ## Quick start
@@ -126,7 +126,7 @@ combination, `Argon2Params::new` and making a hash do.
 | `pins` | `PinSource`, `AuthorizedFile` (a per-user file read as sshd reads `authorized_keys`, through a reader the consumer may supply), `TablePins`: where an account's pinned certificates live. |
 | `secret` | `generate`, `identifier`, `hash`, `hash_bytes`, `same`, `is_hash`, `mac`, `verify_mac`. |
 | `flow` | `Flow`, `FlowLimits`, `WaitingRecord`, `Waiting`, `Trying`, `Stepped`, `Found`, `Tried`, `Next`, `FlowError`, `OtherPerson`. |
-| `session` | `Sessions`, `SessionLimits`, `SignedIn`, `Marks`, `Session`, `SessionRecord`, `StandingSession`, `Checked`, `Which`, `SessionError`. |
+| `session` | `Sessions`, `SessionLimits`, `SignedIn`, `Marks`, `Session`, `SessionRecord`, `StandingSession`, `Issued`, `Checked`, `Which`, `SessionError`. |
 | `cookie` | `SessionCookie`, `own_page`. |
 | `pairing` | `Pairings`, `PairingLimits`, `Approvers`, `PairingRecord`, `About`, `Approver`, `Stands`, `Asking`, `Asked`, `Offered`, `Request`, `State`, `Lookup`, `Polled`, `Approved`, `Code`, `PairingError`, `link`, `offer_link`. |
 | `cache` | Feature `cache`. `Cached`, `CacheOptions`, `CacheSetting`, `DEFAULT_TTL`, `DEFAULT_NEGATIVE_TTL`, `DEFAULT_MAX_ENTRIES`. |
