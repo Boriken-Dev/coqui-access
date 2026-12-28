@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_mtls`: what a full waiting list does is the host's choice.** `MtlsAccountsBuilder::waiting_when_full`
+  and `waiting_when_total_full`, and the plugin's settings of the same names (`refuse`, the default, `replace-oldest`;
+  `refuse`, the default, `replace-largest-source`). `replace-largest-source` writes a newcomer in place of the oldest
+  entry of the source with the most, in one write, so strangers from many networks cannot shut the list for everyone;
+  they can push out those who wait instead.
 - **`coqui_access`, a Dart package for the device's side of pairing** (`bindings/dart/coqui_access`): a television shows a
   code and waits to be approved, a telephone takes a scanned offer, over requests the application sends. Plain Dart, no
   native library, VM and web. `crates/coqui-access-kit/examples/pairing_server.rs` is a host for it on 127.0.0.1.

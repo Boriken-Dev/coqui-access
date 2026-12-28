@@ -649,6 +649,13 @@ never reused, no NUL — a host whose OS ids can be reused includes both uid and
   certificate whose fingerprint matches one owner while its key pin matches another. Because a
   fingerprint and a `key:` pin are separate texts, a single host should avoid splitting them between
   different owners. After a removal, end open sessions with `Sessions::end_all`.
+- **The waiting list of client certificates.** An unknown certificate waits to be accepted, one
+  place a source (an IPv4 address or an IPv6 /64) and 16 in all. `waiting_when_total_full` says
+  what a newcomer gets once they are taken. `refuse`, the default, keeps those waiting, and
+  strangers from enough networks then shut everybody out until entries are accepted or expire.
+  `replace-largest-source` drops the oldest entry of the source holding the most, so the list
+  stays open and strangers from enough networks can push out those who wait. `waiting_when_full`
+  (`refuse` or `replace-oldest`) says the same of a source holding its places.
 
 ## Passkeys
 

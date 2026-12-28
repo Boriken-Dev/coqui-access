@@ -51,6 +51,8 @@ impl MtlsAccountsBuilder {
     pub fn max_pins(self, max: usize) -> Self;                           // default DEFAULT_MAX_PINS; 0 allows nobody to enrol
     pub fn record_limits(self, limits: RecordLimits) -> Self;         // default RecordLimits::DEFAULT
     pub fn waiting_limits(self, limits: WaitingLimits) -> Self;        // default default_waiting_limits()
+    pub fn waiting_when_full(self, when_full: coqui_peer::WhenFull) -> Self;       // default Refuse
+    pub fn waiting_when_total_full(self, when: coqui_peer::WhenTotalFull) -> Self; // default Refuse
     pub fn waits(self, duration: Duration) -> Self;                    // how long unaccepted entries wait (default indefinite; ZERO keeps none)
     pub fn owned_only(self, owned_only: bool) -> Self;                 // default false; true refuses unowned records
     pub fn owner_of(self, f: impl Fn(&Person) -> String + Send + Sync + 'static) -> Self;   // PinSource::check key (default Person::owner, else Person::id)
@@ -103,14 +105,24 @@ impl Accounts for MtlsAccounts { /* accounts, put, remove, waiting */ }
   `{ kind = "key", value = "sha256:<hex of the SubjectPublicKeyInfo>" }`. Both together are what
   the account is known by. A `certificate` or a pin that is not valid sets that record aside (below).
   `Unaccepted` is keyed by the canonical text.
-- Waiting list: coqui-peer's `WaitingQueue` decides, under `waiting_limits`. A source is an
-  IPv4 address (IPv4-mapped included) or an IPv6 /64, and an unknown address is one shared
-  source; a source holds `per_source` entries (past it the newcomer is not written down), the list holds `total`
-  (past it the newcomer is not written down, nobody is pushed out), and one certificate from
-  one source is written down again only after `rerecord`. A fingerprint already waiting stays
-  as it is. The decision is made inside the waiting table's `update` (a file table is locked for it), from a queue built
-  from the entries it holds at that moment, so entries another provider or process wrote count against their
-  source and the total, and two racing providers cannot both take the last place. `Accounts::waiting` lists them newest first with
+- Waiting list: coqui-peer's `WaitingQueue` decides, under `waiting_limits`, `waiting_when_full` and
+  `waiting_when_total_full`. A source is an IPv4 address (IPv4-mapped included) or an IPv6 /64, and
+  an unknown address is one shared source; a source holds `per_source` entries (past it the newcomer
+  is not written down, or with `ReplaceOldest` takes the place of its source's oldest), and the list
+  holds `total` (past it the newcomer is not written down, nobody pushed out, or with
+  `ReplaceLargestSource` takes the place of the oldest entry of the source with the most, its own
+  counting the newcomer; among sources with as many, the entry waiting longest). A source records one
+  new certificate a second. A fingerprint already waiting stays as it is.
+- Refusing at `total` lets strangers from enough networks shut everybody out until entries are
+  accepted or expire (`waits`). Replacing keeps the list open but lets them push out those who wait:
+  with one place a source, the default, every source holds as many, so the longest waiting goes
+  first. When replacing, each unknown certificate that finds the list full costs a table write, and
+  one pushed out is written down again the next time it is shown.
+- The decision is made inside the waiting table's `update` (a file table is locked for it), from a
+  queue built from the entries it holds at that moment, and what the queue pushes out is removed in
+  the same write. So entries another provider or process wrote count against their source and the
+  total, two racing providers cannot both take the last place, and `rerecord` holds nothing back for
+  an entry that left the list. `Accounts::waiting` lists them newest first with
   `shown` in canonical `sha256:<hex>` form. A waiting table that cannot be read or written
   means nobody waits; the peer is never told.
 - `AccountPut::intent`: `create` of a name the provider holds is `error::taken()` and changes nothing; `change` of one
