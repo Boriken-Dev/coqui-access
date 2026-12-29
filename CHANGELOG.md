@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::matcher`: a rule takes the last part of a claim, and names the issuers it believes.** The filter
+  `last:<c>` (`{subject.cn|last:.}`) renders what follows the last `<c>`, one character; a value without it, or ending in
+  it, makes no candidate. `MatchRule::issuer`, a list of `issuer.dn` texts compared exactly, limits any rule to
+  certificates of those issuers; a rule using `last` names it or requires `pins`, and an empty list is refused. A rule
+  that would have asked the directory but for its list is reported in `Matched::notes` with the issuer seen, so a note is
+  no longer only a pin source's reason: it may hold that name, cut to `MAX_NOTED_ISSUER_CHARS` (256) characters with
+  control characters escaped.
 - **`coqui_access_mtls`: what a full waiting list does is the host's choice.** `MtlsAccountsBuilder::waiting_when_full`
   and `waiting_when_total_full`, and the plugin's settings of the same names (`refuse`, the default, `replace-oldest`;
   `refuse`, the default, `replace-largest-source`). `replace-largest-source` writes a newcomer in place of the oldest

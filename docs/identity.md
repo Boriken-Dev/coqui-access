@@ -37,10 +37,20 @@ template = "{san.upn|local}"    # claims and filters
 domain = "corp.example"         # the realm `local` strips; or `pins = "..."`
 ```
 
-- `{claim}` is a claim's value; `{claim|lower|local}` passes it through filters: `lower`, `upper`,
-  `local` (the part before the last `@`) and `domain` (the part after it); a value with more than one `@` has neither, so it makes no candidate. `{{` and `}}` are braces.
-  A template names at least one claim: a rule that looked up the same account for everybody is
-  refused when the matcher is built.
+- `{claim}` is a claim's value; `{claim|lower|local}` passes it through filters, in the order
+  written:
+
+  | Filter | Gives |
+  | --- | --- |
+  | `lower`, `upper` | the value in that case |
+  | `local` | the part before the last `@`; a value with no `@` as it is |
+  | `domain` | the part after the last `@` |
+  | `last:<c>` | the part after the last `<c>`, a separator of one character the rule names |
+
+  A value with more than one `@` has no `local` and no `domain`; a value with no `<c>`, or ending in
+  it, has no `last:<c>`. Either makes no candidate. `|`, `{` and `}` cannot be a separator.
+  `{{` and `}}` are braces. A template names at least one claim: a rule that looked up the same
+  account for everybody is refused when the matcher is built.
 - A claim that is missing, or empty, makes the rule not apply. A claim with several values renders
   one candidate per value (at most 16 in all).
 - **The default rules** are the UPN as a name (`{san.upn}`) and the email address as an email
@@ -50,6 +60,34 @@ domain = "corp.example"         # the realm `local` strips; or `pins = "..."`
   and `alice@corp.example` both become `alice`), so a rule that uses it must say which realm
   (`domain = "corp.example"`, and only values ending `@corp.example` count) or require `pins`; the
   matcher refuses to be built otherwise.
+
+### The last part of a name, and who issued it
+
+Some authorities write the account at the end of the common name, as `DOE.JOHN.1234567890`:
+
+```toml
+[[rule]]
+by = "name"
+template = "{subject.cn|last:.}"                        # 1234567890
+issuer = ["CN=Example Issuing CA, O=Example, C=US"]     # or `pins = "..."`
+```
+
+Taking a part throws away what ties the value to who gave it, as `local` does, and a common name has
+no `@` for `domain` to hold. So a rule that uses `last` names the issuers it believes (`issuer`) or
+requires `pins`; the matcher refuses to be built otherwise.
+
+**`issuer`** may be named by any rule, which then applies only to a certificate of one of them: each
+text is an `issuer.dn`, compared exactly (`CN=Example Issuing CA, O=Example, C=US`, the attributes in
+certificate order). A rule with one never applies to claims that name no issuer, as claims that are
+not a certificate's do. An empty list is refused. The list proves nothing by itself: **the certificate
+must have been verified** (`secure`, or a proxy that verifies it). It is a name alone, too: two
+authorities you trust under one name are one to it, and a `,` inside a value is not escaped in the
+text.
+
+A rule that would have asked the directory but for its `issuer` list is reported in the match's
+`notes`, with its position (from 0) and the issuer seen, so a list that has gone stale is a line in
+the log. That name is the certificate's own text: it is cut to 256 characters, and control, line
+separator and bidirectional formatting characters are escaped.
 
 ### An LDAP filter
 
