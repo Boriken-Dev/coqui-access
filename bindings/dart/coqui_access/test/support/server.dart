@@ -8,17 +8,34 @@ import 'dart:io';
 
 import 'package:stream_channel/stream_channel.dart';
 
-Future<void> hybridMain(StreamChannel<Object?> channel, Object? options) async {
+Future<void> hybridMain(StreamChannel<Object?> channel, Object? options) =>
+    runExample(
+      channel,
+      options,
+      package: 'coqui-access-kit',
+      example: 'pairing_server',
+      variable: 'COQUI_PAIRING_SERVER',
+    );
+
+/// Runs a built example of [package] with the arguments [options], answers on
+/// [channel] the line it writes, and ends it when [channel] says so.
+Future<void> runExample(
+  StreamChannel<Object?> channel,
+  Object? options, {
+  required String package,
+  required String example,
+  required String variable,
+}) async {
   final suffix = Platform.isWindows ? '.exe' : '';
   final binary = File(
-    Platform.environment['COQUI_PAIRING_SERVER'] ??
-        '../../../target/debug/examples/pairing_server$suffix',
+    Platform.environment[variable] ??
+        '../../../target/debug/examples/$example$suffix',
   ).absolute;
   if (!binary.existsSync()) {
     channel.sink.add({
       'error':
-          '${binary.path} is not there: cargo build -p coqui-access-kit '
-          '--example pairing_server',
+          '${binary.path} is not there: cargo build -p $package '
+          '--example $example',
     });
     await channel.sink.close();
     return;

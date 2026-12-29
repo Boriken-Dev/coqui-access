@@ -8,6 +8,8 @@
 // platforms, and depending on guatiao builds its native library with cargo for
 // every application.
 
+import 'data.dart';
+
 /// A reply that does not have the shape its route answers. Names the field and
 /// never holds what it carried.
 final class PairingReplyError implements Exception {
@@ -21,27 +23,17 @@ final class PairingReplyError implements Exception {
   String toString() => 'PairingReplyError: $message';
 }
 
-Map<Object?, Object?> _map(Object? data, String what) => data is Map
-    ? data
-    : throw PairingReplyError('the $what reply is not a map');
+Map<Object?, Object?> _map(Object? data, String what) =>
+    mapOf(data, what, PairingReplyError.new);
 
-String _text(Map<Object?, Object?> map, String key, String what) {
-  final value = map[key];
-  if (value is String && value.isNotEmpty) return value;
-  throw PairingReplyError('the $what reply has no text `$key`');
-}
+String _text(Map<Object?, Object?> map, String key, String what) =>
+    textOf(map, key, what, PairingReplyError.new);
 
 String? _textOrNone(Map<Object?, Object?> map, String key, String what) =>
     map[key] == null ? null : _text(map, key, what);
 
-// A browser's own JSON reader hands a whole number over as a double.
-int? _whole(Object? value) =>
-    value is num && value.isFinite && value == value.truncateToDouble()
-    ? value.toInt()
-    : null;
-
 int _number(Map<Object?, Object?> map, String key, String what) =>
-    _whole(map[key]) ??
+    wholeNumber(map[key]) ??
     (throw PairingReplyError('the $what reply has no whole number `$key`'));
 
 /// What the waiting device holds: `Asked`.
@@ -108,8 +100,8 @@ sealed class Asking {
         // A length of time is `[seconds, nanoseconds]`.
         final length = map['again_in'];
         if (length is List && length.length == 2) {
-          final seconds = _whole(length[0]);
-          final nanos = _whole(length[1]);
+          final seconds = wholeNumber(length[0]);
+          final nanos = wholeNumber(length[1]);
           if (seconds != null && seconds >= 0 && nanos != null && nanos >= 0) {
             return AskingFull(
               Duration(seconds: seconds, microseconds: nanos ~/ 1000),

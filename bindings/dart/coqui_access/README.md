@@ -1,22 +1,98 @@
 # coqui_access (Dart)
 
-The device's side of signing one device in from another, for a host built on
-[`coqui_access_kit::pairing`](https://github.com/Boriken-Dev/coqui-access). Nobody types a
-password on a television:
+A client's side of signing in to a host built on
+[`coqui_access`](https://github.com/Boriken-Dev/coqui-access):
+
+- **Signing in** (`package:coqui_access/sign_in.dart`): a password, a one-time code, a passkey and the rest,
+  one step after another, against a host that answers as `coqui_access_signin::SignInReply`.
+- **Signing one device in from another** (`package:coqui_access/pairing.dart`), against a host built on
+  `coqui_access_kit::pairing`.
+
+Plain Dart: no Flutter, no `dart:ffi`, no native library, no dependency. It runs on Android
+(32-bit ARM included), iOS, desktop and the web (JavaScript and WebAssembly). Your application
+sends the requests, so the address, the HTTP client, cookies and the format stay yours.
+
+## Signing in
+
+One function takes a request and answers the host's reply as plain data. A refusal is a reply too, whatever
+status it comes with; the function throws only when there is none. Here with `package:http` and JSON:
+
+```dart
+import 'dart:convert';
+
+import 'package:coqui_access/sign_in.dart';
+import 'package:http/http.dart' as http;
+
+final web = http.Client();
+final host = Uri.parse('https://host.example/');
+
+Future<Object?> send(SignInRequest request) async {
+  final reply = await web
+      .post(
+        host.resolve('sign-in/${request.call}'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode(request.body),
+      )
+      // Nothing else ends a request that never answers.
+      .timeout(const Duration(seconds: 15));
+  if (!const {200, 401, 429}.contains(reply.statusCode)) {
+    throw Exception('${request.call}: status ${reply.statusCode}');
+  }
+  return jsonDecode(utf8.decode(reply.bodyBytes));
+}
+
+final signIn = SignInClient(send: send);
+```
+
+Every call answers a `SignInReply`, and a screen needs no more than its three kinds:
+
+```dart
+void show(Screen screen, SignInReply reply) {
+  switch (reply) {
+    case SignInReplyDone(:final data):
+      screen.signedIn(data);
+    case SignInReplyMore(:final methods, :final next):
+      screen.ask(methods, secondStep: next);
+    case SignInReplyRefused(:final reason, :final ended, :final againInS):
+      screen.refused(reason, startOver: ended, waitSeconds: againInS);
+  }
+}
+
+Future<void> run(Screen screen) async {
+  show(screen, await signIn.offer());
+  show(screen, await signIn.password(screen.name, screen.password));
+  show(screen, await signIn.code(screen.code));
+}
+```
+
+`Screen` stands for your user interface. The method ids are the host's (`password`, `totp`, `passkey` and so
+on); show the ones you know.
+
+- A **request that fails** throws what your function threw. It is not a refusal, and the sign-in still waits:
+  send the step again.
+- The **token** of a waiting sign-in stays in the client's memory and goes with each step. `startAgain()`
+  gives it up. A host that keeps the sign-in in a cookie sends no token.
+- A **passkey**: `passkeyChallenge()` answers a `SignInChallenge` (WebAuthn's options as JSON text) or a
+  refusal; send the browser's answer, as JSON text, with `passkey(answer, handle: challenge.handle)`.
+- A **step of your own**: `signIn.step('name', body)` is sent and read as any other.
+- **After signing in** `data` is whatever the host sends, such as its own session.
+
+The crate's example `sign_in_server.rs` (`crates/coqui-access-signin/examples/`) is a whole host: one route a
+call, `POST /sign-in/<call>`.
+
+## Signing one device in from another
+
+Nobody types a password on a television:
 
 - **A television asks.** It shows a short code and a QR code of the page a signed-in person
   approves on. When they approve, the television is signed in as them.
 - **A telephone takes an offer.** A signed-in page shows a QR code; the telephone scans it,
   shows a code to compare, and is signed in once the person confirms on that page.
 
-Plain Dart: no Flutter, no `dart:ffi`, no native library, no dependency. It runs on Android
-(32-bit ARM included), iOS, desktop and the web (JavaScript and WebAssembly). Your application
-sends the requests, so the address, the HTTP client, cookies and the format stay yours.
+### Sending requests
 
-## Sending requests
-
-One function takes a request and answers the host's reply as plain data. It throws when the
-request failed. Here with `package:http` and JSON:
+As above, one function takes a request and answers the host's reply as plain data. It throws when the
+request failed:
 
 ```dart
 import 'dart:async';
@@ -46,7 +122,7 @@ Future<Object?> send(PairingRequest request) async {
 final pairing = Pairing(send: send);
 ```
 
-## The television
+### The television
 
 ```dart
 StreamSubscription<PairingState> signInTelevision(Screen screen) =>
@@ -76,7 +152,7 @@ StreamSubscription<PairingState> signInTelevision(Screen screen) =>
 A code that ends is followed by a new one, shown as another `PairingCodeShown`. When the screen
 is left, `await subscription.cancel()`: that stops everything and tells the host once.
 
-## The telephone
+### The telephone
 
 ```dart
 StreamSubscription<PairingState>? scanned(Screen screen, String qr) {
@@ -117,7 +193,7 @@ StreamSubscription<PairingState>? scanned(Screen screen, String qr) {
 
 `Screen`, above, stands for your user interface.
 
-## What the host does
+### What the host does
 
 One route per `PairingCall`, each taking the request's `body` and calling the method of
 `Pairings` of the same name. The kit's example `pairing_server.rs`
@@ -135,7 +211,7 @@ One route per `PairingCall`, each taking the request's `body` and calling the me
   its own session, never `Approved`. The whole reply arrives in `PairingSignedIn.reply`.
 - **A browser** on another origin needs the routes to allow it (CORS).
 
-## The page a person approves on
+### The page a person approves on
 
 `pairingLink(page, code)` puts the code in the fragment, which no server or proxy is sent. The
 page must keep it before sending anybody to sign in, show the device's name, address and code,
@@ -149,6 +225,7 @@ signed-in person alone, and keep it out of logs.
 
 ## Secrets
 
-A token and an offer sign a device in. They are sent in a request's body: keep them out of
-logs, and out of every URL but the offer's own link. No `toString` of this package and no error of its own shows a token, an offer, a
-code or a host's reply. `PairingFailed.error` is what your sender threw, as it was.
+A password, a code, a key, a token and an offer each help to sign somebody in. They are sent in a request's body: keep them out of
+logs, and out of every URL but the offer's own link. No `toString` of this package and no error of its own shows a password, a key, a token,
+an offer, a code, a challenge or what a host replied. What your sender threw is handed on
+as it was (`PairingFailed.error`, or the call's own error).

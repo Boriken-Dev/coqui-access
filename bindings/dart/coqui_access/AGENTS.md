@@ -1,17 +1,79 @@
 # coqui_access (Dart) — API header
 
-The device's side of signing one device in from another, for a host built on
-`coqui_access_kit::pairing`: <https://github.com/Boriken-Dev/coqui-access/>. Self-contained:
-this file ships with the package.
+A client's side of signing in to a host, and of signing one device in from another:
+<https://github.com/Boriken-Dev/coqui-access/>. Self-contained: this file ships with the package.
 
 A plain Dart package, Dart 3.10 or newer: no Flutter, no `dart:ffi`, no native library, no
-dependency, no HTTP client. VM, Flutter, dart2js and dart2wasm. One library:
+dependency, no HTTP client. VM, Flutter, dart2js and dart2wasm. Two libraries, each on its own:
 
 ```dart
-import 'package:coqui_access/pairing.dart';
+import 'package:coqui_access/sign_in.dart';   // against `coqui_access_signin::SignInReply`
+import 'package:coqui_access/pairing.dart';   // against `coqui_access_kit::pairing`
 ```
 
-## Sending
+## Signing in (`sign_in.dart`)
+
+```dart
+typedef SignInSend = Future<Object?> Function(SignInRequest request);
+final class SignInRequest { const SignInRequest(String call, Map<String, Object?> body);
+                            final String call; final Map<String, Object?> body; }  // toString: the call alone
+abstract final class SignInCall { static const offer, password, code, recoveryCode, certificate,
+                                  accessKey, account, proxy, passkeyChallenge, passkey, startAgain; }
+// their text: offer, password, code, recovery_code, certificate, access_key, account, proxy,
+// passkey_challenge, passkey, start_again
+
+final class SignInClient {
+  SignInClient({required SignInSend send});                      // one per person signing in
+  Future<SignInReply> offer();
+  Future<SignInReply> password(String account, String password);  // body {name, password}
+  Future<SignInReply> code(String code);                         // {code}
+  Future<SignInReply> recoveryCode(String code);                 // {code}
+  Future<SignInReply> certificate();                             // {}
+  Future<SignInReply> accessKey(String key);                     // {key}
+  Future<SignInReply> account(String account);                   // {name}
+  Future<SignInReply> proxy();                                   // {}
+  Future<SignInPasskeyReply> passkeyChallenge([String? account]);          // {name?}
+  Future<SignInReply> passkey(String response, {String? handle});          // {response, handle?}
+  Future<SignInReply> step(String call, [Map<String, Object?> body = const {}]);  // the app's own
+  Future<void> startAgain();                                     // {}
+}
+
+sealed class SignInPasskeyReply {}
+final class SignInChallenge extends SignInPasskeyReply { final String options; final String? handle;
+                                                         factory SignInChallenge.fromData(Object? data); }
+sealed class SignInReply extends SignInPasskeyReply { factory SignInReply.fromData(Object? data); }
+final class SignInReplyDone    { final Map<Object?, Object?> reply; Object? get data; }
+final class SignInReplyMore    { final List<String> methods; final bool next; final int? endsInS;
+                                 final String? setup; final bool? certificate; }
+final class SignInReplyRefused { final String reason; final bool ended; final int? againInS; }
+final class SignInReplyError implements Exception { final String message; }
+```
+
+- **Sending.** The function sends `call` with `body` and answers the reply as decoded plain data. A refusal is
+  a reply, **whatever status it comes with** (read the body of a 401 or 429). It **throws** when there is no
+  reply, and the client throws that same object: not a refusal, and the token is kept. Give it a time limit.
+- **The token.** A `more` that carries `token` puts it in the client's memory, and every later request has it
+  as the body key `token` until: an answer is `done`; a `refused` with `ended` answers a request that sent that
+  token; a `more` with `next` false and no token answers one; or `startAgain`, which drops it before sending
+  (it stays dropped if the send throws) so that a late answer cannot bring it back. A host that keeps the
+  waiting sign-in in a cookie sends no token and needs none back.
+- A `body` of the app's with a `token` key throws `ArgumentError`, and nothing is sent.
+- **Unknown things pass**: a `reason`, a method id, a `setup` word and everything in `data` are handed through.
+  A reply with no known `kind`, or a field of another type, throws `SignInReplyError`, never a success.
+- `done`: `data` is the host's own as decoded, `null` when it sends none; `reply` is the very map received.
+  A pairing's approval is another shape (`PairingSignedIn.reply`, the session beside `kind`).
+- `passkeyChallenge`: a reply with a `kind` is a `SignInReply` (a refusal); any other is the challenge.
+  `options` is WebAuthn's JSON text, whole.
+- Seconds (`endsInS`, `againInS`) may arrive as `double`; a negative or a fraction is `SignInReplyError`.
+- No `toString` or error of this package holds a password, code, key, token, challenge or the host's data.
+  The bodies of the requests do hold them: keep them out of logs.
+- The host: `coqui_access_signin::SignInReply` and `PasskeyChallenge`; that crate's example `sign_in_server`.
+
+## Pairing (`pairing.dart`)
+
+For a host built on `coqui_access_kit::pairing`.
+
+### Sending
 
 ```dart
 enum PairingCall { ask, take, poll, cancel }
@@ -28,7 +90,7 @@ typedef PairingSend = Future<Object?> Function(PairingRequest request);
   `Polled`, with one thing the **host** does: it replaces `Approved` with a map of
   `kind: "approved"` and its own session. `cancel`'s reply is not read.
 
-## The streams
+### The streams
 
 ```dart
 final class Pairing {
@@ -66,7 +128,7 @@ final class PairingEnded        {}                                              
   ignores its failure. After the end it sends nothing. Pausing does not stop polling.
 - `PairingSignedIn.reply` is the very map the sender answered.
 
-## Time
+### Time
 
 `Asked.ends` is Unix seconds by the **server's** clock and is never compared with the device's,
 which may be wrong. `until` is the device's clock at the reply plus `Asked.leftS`, for the
@@ -77,7 +139,7 @@ abstract interface class PairingClock { DateTime now(); Duration elapsed(); Time
 final class SystemPairingClock implements PairingClock {}   // a test brings its own
 ```
 
-## Codes and links
+### Codes and links
 
 ```dart
 String formatPairingCode(String code);              // groups of at most 4: ABC-123, ABCD-1234, M4T7
@@ -95,7 +157,7 @@ final class ScannedOffer { final String offer; }    // for Pairing.take
 - `readPairingLink` takes the last `code=` or `offer=` of the fragment, and that name alone
   says which it is. A value over 256 characters is `null`.
 
-## Value classes
+### Value classes
 
 The kit's shapes, for a caller that drives the requests itself. `fromData` reads plain data
 and throws `PairingReplyError` (`Exception`, `message` names the field, never a value).
@@ -110,7 +172,7 @@ sealed class Polled { factory Polled.fromData(Object? data); }   // PolledWaitin
 - `again_in` is `[seconds, nanoseconds]`; an absent `code` or `compare` is left out. A whole
   number may arrive as a `double` (a browser's own JSON reader).
 
-## Secrets
+### Secrets
 
 No `toString` shows a token, an offer, a code or a reply; no error of this package quotes one.
 `PairingFailed.error` is the sender's own object: do not put a token in it.

@@ -521,6 +521,12 @@ format stay the host's.
 - [Pairing](pairing.md)'s answer to an approved device is **not** this `done`: it is `{"kind":"approved",...}`
   with the host's session beside `kind`, not under `data`.
 
+### A client written in Dart
+
+The package `coqui_access` (`bindings/dart/coqui_access`) is the client: `package:coqui_access/sign_in.dart`
+reads these answers and keeps the waiting sign-in's token, over requests the application sends. The crate's
+example `sign_in_server` is a host to try it against.
+
 ## The rules provider
 
 `coqui_signin_rules` (the crate `coqui-access-signin`, a library, and `coqui-access-signin-plugin`,
