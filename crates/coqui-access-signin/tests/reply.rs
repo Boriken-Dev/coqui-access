@@ -115,6 +115,13 @@ fn a_word_no_type_knows_is_kept() {
     assert_eq!(reason, "Somebody's own word, ü");
     assert_eq!(Refusal::parse(reason), None);
     assert_eq!(text(&reply), written);
+    let made = SignInReply::refused_with("Somebody's own word, ü", false, None);
+    assert_eq!(text(&made), written);
+    // A refusal that does not say the sign-in ended did not end it.
+    assert_eq!(
+        read(r#"{"kind":"refused","reason":"failed"}"#),
+        SignInReply::refused(Refusal::Failed)
+    );
 }
 
 #[test]
