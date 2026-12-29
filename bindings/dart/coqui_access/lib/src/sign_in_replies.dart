@@ -177,6 +177,11 @@ final class SignInChallenge extends SignInPasskeyReply {
 
   /// The options as WebAuthn's JSON text, whole and unread: what
   /// `PublicKeyCredential.parseRequestOptionsFromJSON` takes once decoded.
+  ///
+  /// A browser holds their `rpId` to the page's site. An application with no
+  /// page does it itself: the host it sent the request to, or a domain that
+  /// host is under (that host when they name none), with that host's address as
+  /// the origin.
   final String options;
 
   /// What the host wants back with the answer; `null` when nothing.

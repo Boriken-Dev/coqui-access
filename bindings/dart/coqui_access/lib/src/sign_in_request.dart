@@ -51,7 +51,7 @@ final class SignInRequest {
   ///
   /// | call | keys |
   /// | --- | --- |
-  /// | [SignInCall.password] | `name`, `password` |
+  /// | [SignInCall.password] | `name`, when one is given, `password` |
   /// | [SignInCall.code], [SignInCall.recoveryCode] | `code` |
   /// | [SignInCall.accessKey] | `key` |
   /// | [SignInCall.account] | `name` |

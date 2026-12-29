@@ -25,7 +25,7 @@ abstract final class SignInCall { static const offer, password, code, recoveryCo
 final class SignInClient {
   SignInClient({required SignInSend send});                      // one per person signing in
   Future<SignInReply> offer();
-  Future<SignInReply> password(String account, String password);  // body {name, password}
+  Future<SignInReply> password(String? account, String password);  // body {name?, password}; null: the waiting sign-in's person
   Future<SignInReply> code(String code);                         // {code}
   Future<SignInReply> recoveryCode(String code);                 // {code}
   Future<SignInReply> certificate();                             // {}

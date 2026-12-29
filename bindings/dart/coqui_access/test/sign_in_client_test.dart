@@ -75,6 +75,7 @@ void main() {
     final calls = <Future<Object?> Function()>[
       client.offer,
       () => client.password('ana', 'pw'),
+      () => client.password(null, 'pw'),
       () => client.code('123456'),
       () => client.recoveryCode('AAAAA-BBBBB'),
       client.certificate,
@@ -96,6 +97,10 @@ void main() {
       [
         'password',
         {'name': 'ana', 'password': 'pw'},
+      ],
+      [
+        'password',
+        {'password': 'pw'},
       ],
       [
         'code',

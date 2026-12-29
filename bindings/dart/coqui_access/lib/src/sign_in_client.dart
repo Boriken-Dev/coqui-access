@@ -30,9 +30,10 @@ final class SignInClient {
   /// [SignInReplyDone].
   Future<SignInReply> offer() => step(SignInCall.offer);
 
-  /// Signs in with a name and a password.
-  Future<SignInReply> password(String account, String password) =>
-      step(SignInCall.password, {'name': account, 'password': password});
+  /// Signs in with a name and a password; [account] is `null` for the password
+  /// of a sign-in that waits, whose person the host knows.
+  Future<SignInReply> password(String? account, String password) =>
+      step(SignInCall.password, {'name': ?account, 'password': password});
 
   /// Sends a one-time code for the sign-in that waits.
   Future<SignInReply> code(String code) =>

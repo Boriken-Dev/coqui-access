@@ -515,9 +515,17 @@ format stay the host's.
 - `ended` says the waiting sign-in went with the refusal. `again_in_s` says how long to wait, for too many
   attempts and for a busy server alike. Both can be true of one answer: the last try was spent, and the next
   sign-in has to wait.
+- **A later step is the waiting person's.** The host takes the person from `Waiting::who()`, whatever the method, and
+  never from the request: a password that follows another step is checked for that person, and a name sent with it
+  means nothing. A step that names its own person, as a certificate and a passkey do, is held to the same one by
+  `Trying::pass`. So a client sends a name with a first step only.
+- An answer without this shape, as a proxy's own page, is no refusal: the client says that the host could not be
+  reached, and keeps the step and what was typed.
 - A passkey's first call answers `{"options":"…","handle":"…"}` (`PasskeyChallenge`): `options` is
   `Challenge::options` unread, `handle` whatever the host wants back with the answer. A request for a
-  challenge that is refused answers `refused`.
+  challenge that is refused answers `refused`. A browser holds the `rpId` in the options to the page's site; an
+  application with no page has to do it: the host it asked or a domain that host is under, and the host's own
+  address as the origin. Taken unchecked, a host could have a passkey sign for another site.
 - [Pairing](pairing.md)'s answer to an approved device is **not** this `done`: it is `{"kind":"approved",...}`
   with the host's session beside `kind`, not under `data`.
 
