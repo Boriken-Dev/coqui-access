@@ -7,7 +7,10 @@ use std::sync::Mutex;
 use coqui_access::error;
 use coqui_access::guatiao::library::ProviderError;
 use coqui_access::{Claims, Directory, Lookup, Person};
-use coqui_access_kit::matcher::{Match, MatchRule, Matcher, MatcherConfig, escape_filter_value};
+use coqui_access_kit::matcher::{
+    MAX_CANDIDATES, MAX_NOTED_ISSUER_CHARS, Match, MatchRule, Matcher, MatcherConfig,
+    escape_filter_value,
+};
 use coqui_access_kit::pins::{PinCheck, PinSet, PinSource};
 
 /// A directory that answers what it is told to and remembers what it was asked.
@@ -496,6 +499,285 @@ fn the_config_reads_defaults_and_refuses_unknown_keys() {
     let mut partial = Partial::<MatcherConfig>::new();
     assert!(partial.set("nonsense", "x").is_err());
     assert!(Matcher::new(empty).is_ok());
+}
+
+// ---- the last part of a claim, and who issued it ----------------------------------------
+
+const ISSUER: &str = "CN=Issuing CA, O=Example, C=US";
+
+fn of_rules(rules: Vec<MatchRule>) -> Matcher {
+    let mut config = MatcherConfig::default();
+    config.rule = rules;
+    Matcher::new(config).unwrap()
+}
+
+fn refusal(rule: MatchRule) -> String {
+    let mut config = MatcherConfig::default();
+    config.rule = vec![rule];
+    Matcher::new(config).unwrap_err().to_string()
+}
+
+/// A rule looked up by name that believes [`ISSUER`] alone.
+fn issued(template: &str) -> MatchRule {
+    MatchRule::new("name", template).issuer([ISSUER])
+}
+
+/// Claims of a certificate of `issuer` with these common names.
+fn certificate(issuer: &str, names: &[&str]) -> Lookup {
+    claims(&[("issuer.dn", &[issuer]), ("subject.cn", names)])
+}
+
+#[test]
+fn last_takes_what_follows_the_last_separator() {
+    for (template, value, rendered) in [
+        ("{subject.cn|last:.}", "DOE.JOHN.1234567890", "1234567890"),
+        ("{subject.cn|last:.|lower}", "Doe.John.JDOE", "jdoe"),
+        ("{subject.cn|lower|last:.|upper}", "Doe.John.jdoe", "JDOE"),
+        ("{subject.cn|last: }", "John Doe", "Doe"),
+        ("{subject.cn|last::}", "a:b:c", "c"),
+        (r"{subject.cn|last:\}", r"CORP\jdoe", "jdoe"),
+        ("{subject.cn|last:@}", "a@b@c", "c"),
+        ("{subject.cn|last:\u{e9}}", "x\u{e9}y\u{e9}z", "z"),
+    ] {
+        let directory = Stand::default().knows("name", rendered, "p");
+        let result = of_rules(vec![issued(template)])
+            .resolve(&certificate(ISSUER, &[value]), &directory)
+            .unwrap();
+        assert_eq!(found(result.result), "p", "{template}");
+        assert_eq!(
+            directory.asked(),
+            [("name".to_owned(), rendered.to_owned())]
+        );
+        assert!(result.notes.is_empty(), "{template}");
+    }
+
+    // In a filter rule the part is escaped like any other value.
+    let directory = Stand::default();
+    of_rules(vec![
+        MatchRule::new("filter", "(employeeID={subject.cn|last:.})").issuer([ISSUER]),
+    ])
+    .resolve(&certificate(ISSUER, &["x.*"]), &directory)
+    .unwrap();
+    assert_eq!(directory.asked()[0].1, "(employeeID=\\2a)");
+}
+
+#[test]
+fn no_separator_an_empty_last_part_or_another_issuer_make_no_candidate() {
+    let matcher = of_rules(vec![issued("{subject.cn|last:.}")]);
+    let directory = Stand::default()
+        .knows("name", "JDOE", "jdoe")
+        .knows("name", "", "nobody");
+    for lookup in [
+        certificate(ISSUER, &["JDOE"]),
+        certificate(ISSUER, &["DOE.JOHN."]),
+        certificate(ISSUER, &["."]),
+        certificate("CN=Other CA, O=Example, C=US", &["DOE.JOHN.JDOE"]),
+        // Exact: neither another case nor a part of the name is the issuer.
+        certificate(&ISSUER.to_lowercase(), &["DOE.JOHN.JDOE"]),
+        certificate("CN=Issuing CA", &["DOE.JOHN.JDOE"]),
+        // Claims that are not a certificate's have no issuer: the rule does not apply.
+        claims(&[("subject.cn", &["DOE.JOHN.JDOE"])]),
+        // Nor do claims naming an issuer that is not listed beside one that is.
+        claims(&[
+            ("issuer.dn", &[ISSUER, "CN=Other CA"]),
+            ("subject.cn", &["DOE.JOHN.JDOE"]),
+        ]),
+    ] {
+        let result = matcher.resolve(&lookup, &directory).unwrap();
+        assert!(matches!(result.result, Match::NotFound), "{lookup:?}");
+    }
+    assert!(directory.asked().is_empty(), "the directory was not asked");
+}
+
+#[test]
+fn an_issuer_list_limits_any_rule_to_certificates_of_those_issuers() {
+    let matcher = of_rules(vec![
+        MatchRule::new("name", "{subject.cn}").issuer(["CN=First CA", ISSUER]),
+        MatchRule::new("email", "{san.email}"),
+    ]);
+    let directory = Stand::default().knows("name", "alice", "by-name").knows(
+        "email",
+        "a@example.org",
+        "by-mail",
+    );
+    let lookup = |issuer: &[&str]| {
+        claims(&[
+            ("issuer.dn", issuer),
+            ("subject.cn", &["alice"]),
+            ("san.email", &["a@example.org"]),
+        ])
+    };
+    for (issuer, account) in [
+        (&[ISSUER][..], "by-name"),
+        (&["CN=First CA"][..], "by-name"),
+        (&["CN=Other CA"][..], "by-mail"),
+        (&[][..], "by-mail"),
+    ] {
+        let result = matcher.resolve(&lookup(issuer), &directory).unwrap();
+        assert_eq!(found(result.result), account, "{issuer:?}");
+    }
+}
+
+#[test]
+fn two_accounts_found_by_their_last_parts_are_ambiguous() {
+    let directory = Stand::default()
+        .knows("name", "alice", "alice")
+        .knows("name", "bob", "bob");
+    let result = of_rules(vec![issued("{subject.cn|last:.}")])
+        .resolve(&certificate(ISSUER, &["x.alice", "y.bob"]), &directory)
+        .unwrap();
+    assert!(matches!(result.result, Match::Ambiguous));
+}
+
+#[test]
+fn a_rule_taking_a_last_part_names_its_issuers_or_requires_pins() {
+    for rule in [
+        MatchRule::new("name", "{subject.cn|last:.}"),
+        // A realm does not hold what `last` throws away.
+        MatchRule::new("name", "{san.upn|local|last:.}").domain("corp.example"),
+    ] {
+        let error = refusal(rule);
+        assert!(error.starts_with("rule 0: "), "{error}");
+        assert!(
+            error.contains("issuer") && error.contains("pins"),
+            "{error}"
+        );
+    }
+    let source = std::sync::Arc::new(Source::new(|_| Ok(PinCheck::Holds)));
+    let mut config = MatcherConfig::default();
+    config.rule = vec![MatchRule::new("name", "{subject.cn|last:.}").pins("mine")];
+    assert!(
+        Matcher::builder(config)
+            .pin_source("mine", source)
+            .build()
+            .is_ok()
+    );
+
+    // A list of nobody is a rule that applies to nobody, whatever the template.
+    for template in ["{subject.cn}", "{subject.cn|last:.}"] {
+        let error = refusal(MatchRule::new("name", template).issuer(Vec::<String>::new()));
+        assert!(error.starts_with("rule 0: "), "{error}");
+        assert!(error.contains("issuer"), "{error}");
+    }
+}
+
+#[test]
+fn a_separator_that_is_not_one_character_is_refused() {
+    for (template, said) in [
+        ("{subject.cn|last}", "one character"),
+        ("{subject.cn|last:}", "one character"),
+        ("{subject.cn|last:..}", "one character"),
+        ("{subject.cn|last:ab}", "one character"),
+        ("{subject.cn|last:|}", "one character"),
+        ("{subject.cn|last:{}", "unmatched {"),
+        // The first `}` closes the part, so this one has no separator.
+        ("{subject.cn|last:}}", "one character"),
+        ("{subject.cn|last.}", "a filter is not"),
+    ] {
+        let error = refusal(issued(template));
+        assert!(error.starts_with("rule 0: "), "{template}: {error}");
+        assert!(error.contains(said), "{template}: {error}");
+        assert!(!error.contains("subject"), "quotes the template: {error}");
+    }
+}
+
+#[test]
+fn a_rule_passed_over_for_its_issuers_is_noted_with_the_issuer_seen() {
+    let matcher = of_rules(vec![
+        MatchRule::new("email", "{san.email}"),
+        issued("{subject.cn|last:.}"),
+    ]);
+    let directory = Stand::default().knows("name", "JDOE", "jdoe");
+    let notes = |lookup: Lookup| matcher.resolve(&lookup, &directory).unwrap().notes;
+
+    assert_eq!(
+        notes(certificate("CN=Renewed CA, O=Example", &["DOE.JDOE"])),
+        ["rule 1: the issuer is not one it lists: CN=Renewed CA, O=Example"]
+    );
+    assert_eq!(
+        notes(claims(&[("subject.cn", &["DOE.JDOE"])])),
+        ["rule 1: the claims name no issuer"]
+    );
+    // A rule that would have asked for nobody anyway says nothing: no claim, no separator, no
+    // last part, and the issuer it lists.
+    for lookup in [
+        claims(&[("issuer.dn", &["CN=Other CA"])]),
+        certificate("CN=Other CA", &["JDOE"]),
+        certificate("CN=Other CA", &["DOE."]),
+        certificate(ISSUER, &["DOE.JDOE"]),
+    ] {
+        assert!(notes(lookup.clone()).is_empty(), "{lookup:?}");
+    }
+
+    // The next rule still decides, and the note stays.
+    let matcher = of_rules(vec![
+        issued("{subject.cn}"),
+        MatchRule::new("name", "{subject.cn}"),
+    ]);
+    let result = matcher
+        .resolve(&certificate("CN=Other CA", &["JDOE"]), &directory)
+        .unwrap();
+    assert_eq!(found(result.result), "jdoe");
+    assert_eq!(
+        result.notes,
+        ["rule 0: the issuer is not one it lists: CN=Other CA"]
+    );
+
+    // A rule that does not apply fails nothing, not even with more candidates than it may ask.
+    let many: Vec<String> = (0..=MAX_CANDIDATES).map(|n| format!("v{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let result = of_rules(vec![issued("{subject.cn}")])
+        .resolve(&certificate("CN=Other CA", &many), &directory)
+        .unwrap();
+    assert!(matches!(result.result, Match::NotFound));
+    assert_eq!(
+        result.notes,
+        ["rule 0: the issuer is not one it lists: CN=Other CA"]
+    );
+}
+
+#[test]
+fn a_noted_issuer_is_cut_and_its_control_characters_are_escaped() {
+    let matcher = of_rules(vec![issued("{subject.cn}")]);
+    let note = |issuer: &str| {
+        let mut notes = matcher
+            .resolve(&certificate(issuer, &["x"]), &Stand::default())
+            .unwrap()
+            .notes;
+        assert_eq!(notes.len(), 1);
+        notes
+            .remove(0)
+            .strip_prefix("rule 0: the issuer is not one it lists: ")
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        note("CN=a\r\nb\0c\u{1b}\u{85}\u{2028}\u{202e}d\u{e9}"),
+        "CN=a\\u{d}\\u{a}b\\u{0}c\\u{1b}\\u{85}\\u{2028}\\u{202e}d\u{e9}"
+    );
+    let whole = "\u{e9}".repeat(MAX_NOTED_ISSUER_CHARS);
+    assert_eq!(note(&whole), whole);
+    assert_eq!(note(&format!("{whole}tail")), format!("{whole}..."));
+}
+
+#[test]
+fn an_issuer_list_is_read_from_settings() {
+    use coqui_builder::Partial;
+    let read = |issuers: &[&str]| {
+        let mut partial = Partial::<MatcherConfig>::new();
+        partial.set("rule[0].by", "name").unwrap();
+        partial
+            .set("rule[0].template", "{subject.cn|last:.}")
+            .unwrap();
+        partial.set_items("rule[0].issuer", issuers).unwrap();
+        partial.build().unwrap()
+    };
+    let config = read(&[ISSUER]);
+    assert_eq!(config.rule, [issued("{subject.cn|last:.}")]);
+    assert!(Matcher::new(config).is_ok());
+    let none = read(&[]);
+    assert_eq!(none.rule[0].issuer, Some(Vec::new()));
+    assert!(Matcher::new(none).is_err());
 }
 
 // ---- pin sources -------------------------------------------------------------------------
