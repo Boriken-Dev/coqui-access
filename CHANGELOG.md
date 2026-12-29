@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **One answer for a sign-in** (`coqui_access_signin::SignInReply`): a host answers the first question and every step
+  with `done`, `more` or `refused`, tagged by `kind`, and a passkey's first call with `PasskeyChallenge`.
+  `crates/coqui-access-signin/examples/sign_in_server.rs` is a host on 127.0.0.1 that asks for a password and a code.
 - **`coqui_access_kit::matcher`: a rule takes the last part of a claim, and names the issuers it believes.** The filter
   `last:<c>` (`{subject.cn|last:.}`) renders what follows the last `<c>`, one character; a value without it, or ending in
   it, makes no candidate. `MatchRule::issuer`, a list of `issuer.dn` texts compared exactly, limits any rule to

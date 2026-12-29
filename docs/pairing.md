@@ -50,6 +50,9 @@ When `poll` answers `Approved`, the host
 3. calls `signed_in` with the session's id, so that the approving page can say that it is done;
 4. sends the device its session, never the `Approved` value itself.
 
+That reply is `{"kind":"approved",...}` with the session beside `kind`. It is not the `done` of a
+[sign-in's answers](sign-in.md#what-a-sign-in-answers), which carries the host's own under `data`.
+
 An answer that is lost on the way is not repeated: the device starts again.
 
 ## What the pages have to show

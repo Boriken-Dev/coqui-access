@@ -1,0 +1,252 @@
+{
+  "answers": [
+    {
+      "name": "the first question: what to show",
+      "reply": {
+        "certificate": false,
+        "kind": "more",
+        "methods": [
+          "password",
+          "certificate"
+        ],
+        "next": false
+      }
+    },
+    {
+      "name": "signed in already",
+      "reply": {
+        "kind": "done"
+      }
+    },
+    {
+      "name": "signed in, with the host's own data",
+      "reply": {
+        "data": {
+          "kind": "not_the_answer's",
+          "session": "host-session",
+          "ticket": {
+            "for": [
+              "a",
+              "b"
+            ],
+            "n": 7,
+            "ratio": 0.5,
+            "yes": true
+          }
+        },
+        "kind": "done"
+      }
+    },
+    {
+      "name": "signed in, with data that is no map",
+      "reply": {
+        "data": [
+          "one",
+          2
+        ],
+        "kind": "done"
+      }
+    },
+    {
+      "name": "a password passed: a code is asked",
+      "reply": {
+        "ends_in_s": 300,
+        "kind": "more",
+        "methods": [
+          "totp",
+          "recovery_code"
+        ],
+        "next": true,
+        "token": "0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "name": "a page loaded again: the waiting step, with no token",
+      "reply": {
+        "ends_in_s": 120,
+        "kind": "more",
+        "methods": [
+          "totp"
+        ],
+        "next": true
+      }
+    },
+    {
+      "name": "no seconds left",
+      "reply": {
+        "ends_in_s": 0,
+        "kind": "more",
+        "methods": [
+          "totp"
+        ],
+        "next": true,
+        "token": "0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "name": "a code to set up now",
+      "reply": {
+        "ends_in_s": 60,
+        "kind": "more",
+        "methods": [
+          "totp"
+        ],
+        "next": true,
+        "setup": "allowed"
+      }
+    },
+    {
+      "name": "a code somebody else must set up",
+      "reply": {
+        "ends_in_s": 60,
+        "kind": "more",
+        "methods": [
+          "totp"
+        ],
+        "next": true,
+        "setup": "administrator"
+      }
+    },
+    {
+      "name": "a method id nobody knows",
+      "reply": {
+        "kind": "more",
+        "methods": [
+          "password",
+          "retina_scan"
+        ],
+        "next": false
+      }
+    },
+    {
+      "name": "nothing to offer",
+      "reply": {
+        "kind": "more",
+        "methods": [],
+        "next": false
+      }
+    },
+    {
+      "name": "refused: failed",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "failed"
+      }
+    },
+    {
+      "name": "refused: ended",
+      "reply": {
+        "ended": true,
+        "kind": "refused",
+        "reason": "ended"
+      }
+    },
+    {
+      "name": "refused: not_offered",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "not_offered"
+      }
+    },
+    {
+      "name": "refused: too_many_attempts",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "too_many_attempts"
+      }
+    },
+    {
+      "name": "refused: unavailable",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "unavailable"
+      }
+    },
+    {
+      "name": "refused: no_certificate",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "no_certificate"
+      }
+    },
+    {
+      "name": "refused: certificate_expired",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "certificate_expired"
+      }
+    },
+    {
+      "name": "refused: certificate_not_enrolled",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "certificate_not_enrolled"
+      }
+    },
+    {
+      "name": "refused: disabled",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "disabled"
+      }
+    },
+    {
+      "name": "refused: a word of the host's own",
+      "reply": {
+        "ended": false,
+        "kind": "refused",
+        "reason": "banned_by_the_host"
+      }
+    },
+    {
+      "name": "refused: a busy server says when",
+      "reply": {
+        "again_in_s": 30,
+        "ended": false,
+        "kind": "refused",
+        "reason": "unavailable"
+      }
+    },
+    {
+      "name": "refused: the last try spent, and a wait",
+      "reply": {
+        "again_in_s": 60,
+        "ended": true,
+        "kind": "refused",
+        "reason": "too_many_attempts"
+      }
+    },
+    {
+      "name": "refused: no seconds to wait",
+      "reply": {
+        "again_in_s": 0,
+        "ended": false,
+        "kind": "refused",
+        "reason": "too_many_attempts"
+      }
+    }
+  ],
+  "challenges": [
+    {
+      "name": "a challenge with a handle",
+      "reply": {
+        "handle": "kept-by-the-host",
+        "options": "{\"challenge\":\"AAAA\",\"rpId\":\"host.example\",\"allowCredentials\":[],\"userVerification\":\"required\",\"extensions\":{\"x-unknown\":[1,2]},\"somethingNew\":true}"
+      }
+    },
+    {
+      "name": "a challenge with no handle",
+      "reply": {
+        "options": "{\"challenge\":\"AAAA\",\"rpId\":\"host.example\",\"allowCredentials\":[],\"userVerification\":\"required\",\"extensions\":{\"x-unknown\":[1,2]},\"somethingNew\":true}"
+      }
+    }
+  ]
+}

@@ -491,6 +491,36 @@ A refused step is one `Refusal` word: `failed`, `ended`, `not_offered`, `too_man
 - **`disabled` comes only after a right credential**, so it says nothing to someone who does not hold one.
 - `ended`: the waiting sign-in is gone; begin again. `unavailable`: try again, and keep the step.
 
+## What a sign-in answers
+
+A host that answers in this shape is read by a ready client. The first question and every step answer one of
+three things (`coqui_access_signin::SignInReply`), a map tagged by `kind`; the routes, status codes and wire
+format stay the host's.
+
+| `kind` | When | Beside it |
+| --- | --- | --- |
+| `done` | Signed in; also the first question when somebody already is. | `data`: the host's own, any value, left out when there is none. |
+| `more` | A first step (`next` false) or a sign-in that waits. | `Offered`'s fields, and `token` for a host that does not keep the waiting sign-in itself. |
+| `refused` | Not accepted, or cannot be answered now. | `reason`, `ended`, and `again_in_s` when there is a wait. |
+
+```json
+{"kind":"done","data":{"session":"…"}}
+{"kind":"more","methods":["password"],"next":false}
+{"kind":"more","methods":["totp"],"next":true,"ends_in_s":300,"token":"…"}
+{"kind":"refused","reason":"failed","ended":false}
+{"kind":"refused","reason":"too_many_attempts","ended":true,"again_in_s":30}
+```
+
+- `reason` is a `Refusal` word above or one of the host's own; a client keeps a word it does not know.
+- `ended` says the waiting sign-in went with the refusal. `again_in_s` says how long to wait, for too many
+  attempts and for a busy server alike. Both can be true of one answer: the last try was spent, and the next
+  sign-in has to wait.
+- A passkey's first call answers `{"options":"…","handle":"…"}` (`PasskeyChallenge`): `options` is
+  `Challenge::options` unread, `handle` whatever the host wants back with the answer. A request for a
+  challenge that is refused answers `refused`.
+- [Pairing](pairing.md)'s answer to an approved device is **not** this `done`: it is `{"kind":"approved",...}`
+  with the host's session beside `kind`, not under `data`.
+
 ## The rules provider
 
 `coqui_signin_rules` (the crate `coqui-access-signin`, a library, and `coqui-access-signin-plugin`,
