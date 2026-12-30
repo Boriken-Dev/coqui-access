@@ -72,6 +72,8 @@ on); show the ones you know.
   send the step again.
 - The **token** of a waiting sign-in stays in the client's memory and goes with each step. `startAgain()`
   gives it up. A host that keeps the sign-in in a cookie sends no token.
+- When giving up a call that could sign the person in, wait for it to finish before calling `startAgain()`.
+  Skip this after `offer()` or `passkeyChallenge()`, which may have answered for an existing session.
 - A **passkey**: `passkeyChallenge()` answers a `SignInChallenge` (WebAuthn's options as JSON text) or a
   refusal; send the browser's answer, as JSON text, with `passkey(answer, handle: challenge.handle)`.
 - A **step of your own**: `signIn.step('name', body)` is sent and read as any other.

@@ -529,6 +529,17 @@ format stay the host's.
 - [Pairing](pairing.md)'s answer to an approved device is **not** this `done`: it is `{"kind":"approved",...}`
   with the host's session beside `kind`, not under `data`.
 
+### Starting again
+
+When a person gives up a call that could sign them in, wait for it to finish before sending `start_again`.
+A late `done` may already have set a cookie. Skip `start_again` after an abandoned `offer` or
+`passkey_challenge`, which may have answered for a session already open in another tab.
+
+The host ends the waiting sign-in and the session carried by the request's cookie or `Authorization` header,
+and clears the cookie. Use the sign-in's purpose to keep the existing session and its cookie when the person
+was only asked to prove themselves again before a sensitive action. If the session was sent only in dropped
+`data`, nobody holds it and it expires on its own. Apply the host's usual protection against cross-site requests.
+
 ### A client written in Dart
 
 The package `coqui_access` (`bindings/dart/coqui_access`) is the client: `package:coqui_access/sign_in.dart`

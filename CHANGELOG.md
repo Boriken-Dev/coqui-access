@@ -377,6 +377,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Starting a sign-in again ends the session the request brings.** The example host revokes the bearer session
+  on `start_again`. The sign-in contract covers cookie cleanup and preserves the existing session when a person
+  was asked to authenticate again.
 - **`per_person` in one second ends the first issued.** `Sessions::issue` and `Flow`'s trim decided between sessions last
   used (or waiting sign-ins begun) in the same second by their random id or digest, so a new one could push out the one
   issued just before it instead of the first. Each new record carries an order stamp (`order`, the clock in nanoseconds,

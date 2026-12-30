@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Documented when to call `startAgain()` after abandoning a sign-in request. Wait for a call that could sign
+  the person in to finish, and skip this cleanup for `offer()` and `passkeyChallenge()`.
+
 ### Added
 
 - **The client's side of signing in** (`package:coqui_access/sign_in.dart`), for a host that answers as

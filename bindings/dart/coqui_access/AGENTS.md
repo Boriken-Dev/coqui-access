@@ -57,6 +57,8 @@ final class SignInReplyError implements Exception { final String message; }
   token; a `more` with `next` false and no token answers one; or `startAgain`, which drops it before sending
   (it stays dropped if the send throws) so that a late answer cannot bring it back. A host that keeps the
   waiting sign-in in a cookie sends no token and needs none back.
+- After giving up a call that could sign the person in, wait for it to finish before sending `startAgain()`.
+  Skip this for `offer()` and `passkeyChallenge()`, whose answers may be for an existing session.
 - A `body` of the app's with a `token` key throws `ArgumentError`, and nothing is sent.
 - **Unknown things pass**: a `reason`, a method id, a `setup` word and everything in `data` are handed through.
   A reply with no known `kind`, or a field of another type, throws `SignInReplyError`, never a success.
