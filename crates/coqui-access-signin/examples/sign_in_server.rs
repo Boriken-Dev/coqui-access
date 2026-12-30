@@ -11,7 +11,8 @@
 //!
 //! Every route is a `POST` of JSON under `/sign-in/`, named after the call: `offer`,
 //! `password` `{name, password}`, `code` `{code}` and `start_again`. `token` is in the body of
-//! each when a sign-in waits; `Authorization: Bearer <session>` says who is signed in. A
+//! each when a sign-in waits; `Authorization: Bearer <session>` says who is signed in.
+//! `start_again` ends the waiting sign-in and the bearer session the request brings. A
 //! refusal is answered with status 401, or 429 when it says to wait, and is a reply all the
 //! same. `/whoami` answers whose a session is, and `/authenticator` stands for the person's
 //! authenticator app: the code it shows now.
@@ -380,6 +381,9 @@ fn route(host: &Host, call: &Call, from: IpAddr) -> Result<(u16, Json), Box<dyn 
         }
         "/sign-in/start_again" => {
             host.flow.end(token)?;
+            if let Some(bearer) = call.bearer.as_deref() {
+                host.sessions.end(bearer)?;
+            }
             Ok((200, Json::Null))
         }
         "/whoami" => match signed_in(host, call)? {

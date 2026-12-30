@@ -155,6 +155,24 @@ void main() {
     expect(kept, containsPair('reason', 'ended'));
   });
 
+  test('starting again ends the session the request brings', () async {
+    final host = await Host.start();
+    final client = SignInClient(send: host.send);
+    await client.password(host.name, host.password);
+    final done = await client.code(await host.code()) as SignInReplyDone;
+    host.session = (done.data! as Map)['session'] as String;
+    expect(await host.whoami(), {'person': isNotEmpty});
+
+    await client.startAgain();
+
+    final whoami = await host.post('/whoami', {});
+    expect(whoami.statusCode, 401);
+    expect(jsonDecode(whoami.body), 'not signed in');
+    final first = await client.offer() as SignInReplyMore;
+    expect(first.methods, ['password']);
+    expect((first.next, first.endsInS), (false, null));
+  });
+
   test('a host that is not there throws and is no refusal', () async {
     final host = await Host.start();
     final client = SignInClient(send: host.send);
