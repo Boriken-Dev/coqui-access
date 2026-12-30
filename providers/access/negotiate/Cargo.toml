@@ -24,8 +24,17 @@ tempfile.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
+# The process's own token, whose user the tests look up.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
+
 # MIT Kerberos' GSSAPI, which has the credential-store and negotiable-mechanism calls this
 # provider needs (`gss_acquire_cred_from`, `gss_set_neg_mechs`); the safe `libgssapi` has neither,
 # and no channel bindings. Building it needs the Kerberos development files and libclang.
 [target.'cfg(target_os = "linux")'.dependencies]
 libgssapi-sys = "0.3.4"
+
+# The container test opens and seals a ticket of its own domain with the service's key. The version
+# is the one the ldap provider holds.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+picky-krb = "=0.11.1"

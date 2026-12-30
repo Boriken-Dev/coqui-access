@@ -117,6 +117,15 @@ fn the_library_offers_both_kinds_and_a_token_crosses_the_abi() {
         Verdict::Unknown
     );
 
+    // A pair of settings that has no answer is refused by name.
+    let mut pair = coqui_access::guatiao::Map::new();
+    pair.set("lookup", "sid");
+    pair.set("account_from", "principal");
+    let refusal = provider
+        .instantiate::<dyn Negotiator>(&Value::from(pair))
+        .expect_err("principal has no identifier to look up by");
+    assert!(refusal.to_string().contains("account_from"), "{refusal}");
+
     let negotiator = provider.instantiate::<dyn Negotiator>(&config).unwrap();
     let step = negotiator
         .negotiate(Negotiation {

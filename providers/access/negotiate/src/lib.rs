@@ -8,6 +8,8 @@ mod config;
 mod engine;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod keytab;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod logon_info;
 mod os;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod ticket;
@@ -20,9 +22,9 @@ use coqui_access::{
 use guatiao_builder::Described;
 
 pub use config::{
-    ChannelBinding, DEFAULT_CLOCK_SKEW_SECONDS, DEFAULT_CONTEXT_SECONDS, DEFAULT_MAX_LEGS,
-    DEFAULT_MAX_TOKEN_BYTES, DEFAULT_PENDING_CONTEXTS, DEFAULT_REPLAY_CACHE_ENTRIES, LookupBy,
-    NegotiateConfig,
+    AccountFrom, ChannelBinding, DEFAULT_CLOCK_SKEW_SECONDS, DEFAULT_CONTEXT_SECONDS,
+    DEFAULT_MAX_LEGS, DEFAULT_MAX_TOKEN_BYTES, DEFAULT_PENDING_CONTEXTS,
+    DEFAULT_REPLAY_CACHE_ENTRIES, LookupBy, NegotiateConfig,
 };
 
 /// Whether this build can accept Kerberos tokens: Windows (SSPI) and Linux with MIT Kerberos'
@@ -55,9 +57,9 @@ impl Negotiate {
     ///
     /// # Errors
     ///
-    /// Unsupported on a platform with no acceptor ([`SUPPORTED`] is false), for a `lookup` the
-    /// platform has no name for and for a `keytab` on Windows; a bad value when no service name
-    /// is configured and none can be derived; an error when the platform's credentials cannot
+    /// Unsupported on a platform with no acceptor ([`SUPPORTED`] is false) and for a `keytab` on
+    /// Windows; a bad value for a `lookup` that `account_from` has no name for, and when no service
+    /// name is configured and none can be derived; an error when the platform's credentials cannot
     /// be acquired (an unreadable keytab, a service that holds no key).
     pub fn new(config: NegotiateConfig) -> Result<Self, ProviderError> {
         if !SUPPORTED {
@@ -65,9 +67,13 @@ impl Negotiate {
                 "this platform cannot accept Kerberos tokens",
             ));
         }
-        if !os::HAS_WINDOWS_NAMES && matches!(config.lookup, LookupBy::Downlevel | LookupBy::Sid) {
-            return Err(ProviderError::unsupported(
-                "lookup downlevel and sid name Windows accounts",
+        if config.account_from == AccountFrom::Principal
+            && matches!(config.lookup, LookupBy::Downlevel | LookupBy::Sid)
+        {
+            return Err(ProviderError::bad_value(
+                "lookup downlevel and sid are of the directory's record, which account_from = \
+                 principal does without: set account_from to directory, or lookup to name or \
+                 principal",
             ));
         }
         let opened = os::open(&config)?;
@@ -138,7 +144,8 @@ impl Authenticator for Negotiate {
 
 impl Negotiator for Negotiate {
     /// One leg. An empty or oversize token, an unknown or expired `context`, too many legs, a
-    /// replayed token and a token the mechanism refuses are `Done(Invalid)`; a raw NTLM token
+    /// replayed token, a token the mechanism refuses and, with `account_from` set to `directory`, a
+    /// ticket without the directory's record are `Done(Invalid)`; a raw NTLM token
     /// with `ntlm` off, a realm not allowed and a machine account are `Done(Unknown)`; a leg
     /// that is not the last is `Continue`. Too many exchanges waiting is an error (`busy`).
     fn negotiate(&self, negotiation: Negotiation) -> Result<NegotiationStep, ProviderError> {

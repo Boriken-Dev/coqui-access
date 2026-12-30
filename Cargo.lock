@@ -696,6 +696,7 @@ dependencies = [
  "getrandom 0.4.3",
  "guatiao-builder",
  "libgssapi-sys",
+ "picky-krb",
  "tempfile",
  "windows-sys 0.61.2",
 ]

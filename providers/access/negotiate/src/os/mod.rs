@@ -21,8 +21,6 @@ pub(crate) use unsupported::open;
 
 /// Whether this build can accept Kerberos tokens: SSPI on Windows, MIT GSSAPI on Linux.
 pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
-/// Whether the platform names accounts as `DOMAIN\user` and by SID.
-pub(crate) const HAS_WINDOWS_NAMES: bool = cfg!(windows);
 
 /// An acceptor, and the service names the platform derives when the configuration names none.
 pub(crate) struct Opened {

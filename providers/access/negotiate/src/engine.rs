@@ -13,7 +13,7 @@ use coqui_access::{
 };
 use coqui_access_kit::secret;
 
-use crate::config::{ChannelBinding, LookupBy, NegotiateConfig};
+use crate::config::{AccountFrom, ChannelBinding, LookupBy, NegotiateConfig};
 
 /// A raw NTLM token starts with this signature.
 const NTLM_SIGNATURE: &[u8] = b"NTLMSSP\0";
@@ -21,12 +21,19 @@ const NTLM_SIGNATURE: &[u8] = b"NTLMSSP\0";
 /// What an acceptor says of a context that completed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Established {
-    /// The client as the mechanism names it: `alice@REALM`.
+    /// The client as the ticket names it: `alice@REALM`. A directory may issue a ticket under any
+    /// name it lets the account sign in with, so the user part need not be an account's name.
     pub principal: Option<String>,
-    /// The client as `DOMAIN\alice`, where the platform has it.
+    /// The account's own name, of the directory's record in a Kerberos ticket.
+    pub account: Option<String>,
+    /// The account as `DOMAIN\alice`, of the same record, or the platform's word for a context of
+    /// another package.
     pub downlevel: Option<String>,
-    /// The client's security identifier, where the platform has it.
+    /// The account's security identifier, from where `downlevel` is.
     pub sid: Option<String>,
+    /// Whether the ticket holds a record that could not be taken: not signed for this ticket, not
+    /// readable, or without a name an account can be found by.
+    pub record_refused: bool,
     /// The service name the client says the ticket is for: `HTTP/host` with or without
     /// `@REALM`. On Linux this is read from the plaintext of the ticket, which the client sets.
     pub target: Option<String>,
@@ -45,6 +52,41 @@ pub(crate) struct Established {
     pub binding_reported: bool,
     /// When the context ends, in seconds since the Unix epoch.
     pub expires_unix: Option<i64>,
+}
+
+/// The account a directory's record names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Account {
+    /// The account's own name (its sAMAccountName).
+    pub name: String,
+    /// The NetBIOS name of the account's domain.
+    pub domain: String,
+    /// The account's security identifier, as `S-1-5-21-...`.
+    pub sid: String,
+}
+
+/// Whether a name can stand for an account or a domain wherever it is looked up: a directory reads
+/// `name@domain` and `DOMAIN\name` as an account of that domain, so a name holds neither sign.
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| matches!(c, '@' | '\\') || c.is_control())
+}
+
+impl Established {
+    /// Takes the record of a Kerberos ticket. `None` is a record that could not be taken, and so
+    /// is one whose names are not plain names.
+    #[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+    pub(crate) fn take_record(&mut self, record: Option<Account>) {
+        let record = record.filter(|record| plain(&record.name) && plain(&record.domain));
+        self.record_refused = record.is_none();
+        self.downlevel = record
+            .as_ref()
+            .map(|record| format!("{}\\{}", record.domain, record.name));
+        self.sid = record.as_ref().map(|record| record.sid.clone());
+        self.account = record.map(|record| record.name);
+    }
 }
 
 /// One leg's outcome.
@@ -173,17 +215,35 @@ fn done(verdict: Verdict) -> Result<NegotiationStep, ProviderError> {
     Ok(NegotiationStep::Done(Negotiated::of(verdict)))
 }
 
-/// `user` of `user@REALM` or `DOMAIN\user`.
-fn user_of(established: &Established) -> Option<String> {
-    let name = if let Some(principal) = &established.principal {
+/// `user` of the client name `user@REALM`.
+fn client_of(established: &Established) -> Option<&str> {
+    let principal = established.principal.as_deref()?;
+    Some(
         principal
             .rsplit_once('@')
-            .map_or(principal.as_str(), |(user, _)| user)
+            .map_or(principal, |(user, _)| user),
+    )
+}
+
+/// The name of the account a completed context belongs to, or `None` when nothing `from` allows
+/// says it.
+fn account_of(established: &Established, from: AccountFrom) -> Option<&str> {
+    let name = if !established.kerberos {
+        // The platform's names, which are all such a context has.
+        client_of(established).or_else(|| {
+            let down = established.downlevel.as_deref()?;
+            Some(down.rsplit_once('\\').map_or(down, |(_, user)| user))
+        })
+    } else if established.record_refused {
+        None
     } else {
-        let down = established.downlevel.as_deref()?;
-        down.rsplit_once('\\').map_or(down, |(_, user)| user)
+        match (&established.account, from) {
+            (Some(account), _) => Some(account.as_str()),
+            (None, AccountFrom::Principal) => client_of(established),
+            (None, AccountFrom::Directory) => None,
+        }
     };
-    (!name.is_empty()).then(|| name.to_owned())
+    name.filter(|name| !name.is_empty())
 }
 
 /// The realm of the client: of its principal, else the domain of its down-level name.
@@ -372,10 +432,12 @@ impl Engine {
         } else if established.kerberos {
             return refused(Verdict::Invalid);
         }
-        let Some(user) = user_of(established) else {
+        let Some(user) = account_of(established, config.account_from) else {
             return refused(Verdict::Invalid);
         };
-        if user.ends_with('$') && !config.machine_accounts {
+        let machine = user.ends_with('$')
+            || client_of(established).is_some_and(|client| client.ends_with('$'));
+        if machine && !config.machine_accounts {
             return refused(Verdict::Unknown);
         }
         let realm = realm_of(established);
@@ -398,8 +460,13 @@ impl Engine {
             return refused(Verdict::Unknown);
         }
         let lookup = match config.lookup {
-            LookupBy::Name => Some(("name", user)),
-            LookupBy::Principal => established.principal.clone().map(|p| ("name", p)),
+            LookupBy::Name => Some(("name", user.to_owned())),
+            LookupBy::Principal => match (&established.account, realm.as_deref()) {
+                (Some(account), Some(realm)) if established.principal.is_some() => {
+                    Some(("name", format!("{account}@{realm}")))
+                }
+                _ => established.principal.clone().map(|p| ("name", p)),
+            },
             LookupBy::Downlevel => established.downlevel.clone().map(|d| ("name", d)),
             LookupBy::Sid => established.sid.clone().map(|s| ("id", s)),
         };
@@ -410,6 +477,7 @@ impl Engine {
         for (name, value) in [
             ("principal", established.principal.as_ref()),
             ("realm", realm.as_ref()),
+            ("account", established.account.as_ref()),
             ("downlevel", established.downlevel.as_ref()),
             ("sid", established.sid.as_ref()),
         ] {

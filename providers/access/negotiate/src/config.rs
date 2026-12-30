@@ -16,21 +16,38 @@ pub const DEFAULT_CLOCK_SKEW_SECONDS: u32 = 300;
 /// The most token digests the replay cache keeps unless configured otherwise; `0` keeps none.
 pub const DEFAULT_REPLAY_CACHE_ENTRIES: Limit = Limit::at(65_536);
 
-/// Which of the client's names the account is looked up by.
+/// Which of the account's names it is looked up by.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Leaf)]
 #[map(rename_all = "kebab-case")]
 pub enum LookupBy {
-    /// The user part of the principal: `alice` for `alice@REALM`. Answers `by: "name"`. The
-    /// realm is dropped, so `alice@A` and `alice@B` are one account: allow only the realms that
-    /// are (`realms`), or look up by `principal`.
+    /// The account's name: `alice`. Answers `by: "name"`. The realm is dropped, so `alice` of the
+    /// realm `A` and of `B` are one account: allow only the realms that are (`realms`), or look
+    /// up by another of these.
     #[default]
     Name,
-    /// The whole principal: `alice@REALM`. Answers `by: "name"`.
+    /// The account's name and the ticket's realm: `alice@REALM`. Answers `by: "name"`.
     Principal,
-    /// The down-level name, `DOMAIN\alice` (Windows). Answers `by: "name"`.
+    /// The down-level name, `DOMAIN\alice`, of the directory's record. Answers `by: "name"`. The
+    /// KDC of a trusted realm writes `DOMAIN` for its own accounts: with more than one realm in
+    /// `realms`, look up by `Principal` or `Sid`.
     Downlevel,
-    /// The account's security identifier (Windows). Answers `by: "id"`.
+    /// The account's security identifier, of the directory's record. Answers `by: "id"`.
     Sid,
+}
+
+/// What says which account a Kerberos ticket belongs to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Leaf)]
+#[map(rename_all = "kebab-case")]
+pub enum AccountFrom {
+    /// The directory's record in the ticket, which an Active Directory domain puts there: the PAC's
+    /// logon information on Linux, the account of the token made from it on Windows. A ticket
+    /// without one is `Invalid`.
+    #[default]
+    Directory,
+    /// The client name of the ticket, for a realm of MIT Kerberos or Heimdal alone, whose
+    /// administrator gives the names and whose tickets carry no record. A record that is there all
+    /// the same is used instead. On Windows the token's account always is.
+    Principal,
 }
 
 /// What an exchange must prove about the connection it came in on: that the client bound its
@@ -50,7 +67,8 @@ pub enum ChannelBinding {
 /// Options of [`Negotiate`](crate::Negotiate), as a host's configuration holds them. Every key
 /// is optional.
 ///
-/// The provider refuses no value of these settings. A host compares them against the profile the
+/// The provider refuses no value of these settings, and one pair: `lookup` by `downlevel` or `sid`
+/// with `account_from` set to `principal`, which has neither. A host compares them against the profile the
 /// person chose, through the description each field carries.
 #[derive(Debug, Clone, PartialEq, Eq, Describe)]
 #[map(deny_unknown_fields)]
@@ -65,15 +83,21 @@ pub struct NegotiateConfig {
     /// realm; a client of another realm is not this provider's (`Unknown`).
     #[map(default)]
     pub realms: Vec<String>,
-    /// Which of the client's names the account is looked up by.
+    /// Which of the account's names it is looked up by.
     #[map(default)]
     pub lookup: LookupBy,
-    /// Whether a machine account (a client name ending in `$`) may sign in. Off: it is `Unknown`.
+    /// What says which account a Kerberos ticket belongs to: the directory's record in the ticket
+    /// (`directory`), or the ticket's client name (`principal`), for a realm of MIT Kerberos or
+    /// Heimdal without one.
+    #[map(default)]
+    pub account_from: AccountFrom,
+    /// Whether a machine account (an account or client name ending in `$`) may sign in. Off: it is
+    /// `Unknown`.
     #[map(default = false)]
     pub machine_accounts: bool,
     /// Whether an exchange that ends on NTLM is taken. Off: a raw NTLM token is `Unknown` (the
-    /// client has no Kerberos, so a consumer falls back) and a context that completes on any
-    /// package but Kerberos is `Invalid`.
+    /// client has no Kerberos, so a consumer falls back), and so is a context that completes on any
+    /// package but Kerberos.
     #[map(default = false)]
     pub ntlm: bool,
     /// What the client must prove about the TLS connection.

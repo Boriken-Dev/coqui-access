@@ -1,0 +1,6 @@
+# A throwaway Active Directory domain controller (Samba) for the Negotiate tests. Built by the test
+# from this text, never pushed; the packages are installed inside the image only.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False samba-dc samba-tools && dnf clean all
+COPY entrypoint.sh /entrypoint.sh
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]

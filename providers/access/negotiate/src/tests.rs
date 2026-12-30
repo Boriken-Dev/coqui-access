@@ -12,8 +12,8 @@ use coqui_access::{
 };
 use guatiao_builder::Described;
 
-use crate::engine::{Acceptor, Context, Established, Progress, Refused};
-use crate::{ChannelBinding, LookupBy, Negotiate, NegotiateConfig};
+use crate::engine::{Acceptor, Account, Context, Established, Progress, Refused};
+use crate::{AccountFrom, ChannelBinding, LookupBy, Negotiate, NegotiateConfig};
 
 /// One scripted leg.
 #[derive(Clone)]
@@ -76,9 +76,13 @@ impl Context for ScriptedContext {
     }
 }
 
+/// A ticket of a domain, with the directory's record of the account.
 fn alice() -> Established {
     Established {
         principal: Some("alice@COQUI.TEST".to_owned()),
+        account: Some("alice".to_owned()),
+        downlevel: Some("COQUI\\alice".to_owned()),
+        sid: Some("S-1-5-21-1-2-3-1104".to_owned()),
         target: Some("HTTP/ai6.coqui.test@COQUI.TEST".to_owned()),
         opened: Some("HTTP/ai6.coqui.test@COQUI.TEST".to_owned()),
         service_realm: Some("COQUI.TEST".to_owned()),
@@ -89,6 +93,39 @@ fn alice() -> Established {
         ..Established::default()
     }
 }
+
+/// The same ticket of a realm without a directory.
+fn recordless() -> Established {
+    Established {
+        account: None,
+        downlevel: None,
+        sid: None,
+        ..alice()
+    }
+}
+
+/// `alice` with a client name that is not the account's.
+fn named(principal: &str) -> Established {
+    Established {
+        principal: Some(principal.to_owned()),
+        ..alice()
+    }
+}
+
+fn by(lookup: LookupBy, account_from: AccountFrom) -> NegotiateConfig {
+    NegotiateConfig {
+        lookup,
+        account_from,
+        ..config()
+    }
+}
+
+const LOOKUPS: [LookupBy; 4] = [
+    LookupBy::Name,
+    LookupBy::Principal,
+    LookupBy::Downlevel,
+    LookupBy::Sid,
+];
 
 fn config() -> NegotiateConfig {
     NegotiateConfig {
@@ -132,7 +169,7 @@ fn one(config: NegotiateConfig, established: Established) -> NegotiationStep {
 }
 
 #[test]
-fn a_kerberos_ticket_for_this_service_is_valid_and_names_the_user_part() {
+fn a_kerberos_ticket_for_this_service_is_valid_and_names_the_account() {
     let step = one(config(), alice());
     let NegotiationStep::Done(Negotiated {
         verdict: Verdict::Valid(lookup),
@@ -149,6 +186,9 @@ fn a_kerberos_ticket_for_this_service_is_valid_and_names_the_user_part() {
     let claims = lookup.claims.unwrap();
     assert_eq!(claims.get("principal"), ["alice@COQUI.TEST"]);
     assert_eq!(claims.get("realm"), ["COQUI.TEST"]);
+    assert_eq!(claims.get("account"), ["alice"]);
+    assert_eq!(claims.get("downlevel"), ["COQUI\\alice"]);
+    assert_eq!(claims.get("sid"), ["S-1-5-21-1-2-3-1104"]);
     assert_eq!((token, expires_unix), (None, Some(1_700_000_000)));
 }
 
@@ -162,36 +202,161 @@ fn the_reply_token_rides_with_the_success() {
 }
 
 #[test]
-fn lookup_chooses_the_account_key() {
-    let mut established = alice();
-    established.downlevel = Some("COQUI\\alice".to_owned());
-    established.sid = Some("S-1-5-21-1".to_owned());
-    for (by, expected) in [
-        (LookupBy::Principal, ("name", "alice@COQUI.TEST")),
-        (LookupBy::Downlevel, ("name", "COQUI\\alice")),
-        (LookupBy::Sid, ("id", "S-1-5-21-1")),
+fn every_lookup_answers_from_the_record_whatever_the_client_name_is() {
+    for principal in [
+        "alice@COQUI.TEST",
+        "bob@COQUI.TEST",
+        "bob\\@other.test@COQUI.TEST",
     ] {
-        let mut config = config();
-        config.lookup = by;
-        let Verdict::Valid(lookup) = verdict(one(config, established.clone())) else {
-            panic!("expected valid");
-        };
-        assert_eq!((lookup.by.as_str(), lookup.value.as_str()), expected);
+        // The record decides under either setting.
+        for from in [AccountFrom::Directory, AccountFrom::Principal] {
+            for (lookup, expected) in [
+                (LookupBy::Name, ("name", "alice")),
+                (LookupBy::Principal, ("name", "alice@COQUI.TEST")),
+                (LookupBy::Downlevel, ("name", "COQUI\\alice")),
+                (LookupBy::Sid, ("id", "S-1-5-21-1-2-3-1104")),
+            ] {
+                let Verdict::Valid(lookup) = verdict(one(by(lookup, from), named(principal)))
+                else {
+                    panic!("expected valid");
+                };
+                assert_eq!((lookup.by.as_str(), lookup.value.as_str()), expected);
+                assert_eq!(lookup.claims.unwrap().get("principal"), [principal]);
+            }
+        }
     }
     // A name the platform did not give is a refusal, never another name.
-    let mut config = config();
-    config.lookup = LookupBy::Sid;
-    assert_eq!(verdict(one(config, alice())), Verdict::Invalid);
+    let mut without = alice();
+    without.sid = None;
+    let config = by(LookupBy::Sid, AccountFrom::Directory);
+    assert_eq!(verdict(one(config, without)), Verdict::Invalid);
+}
+
+#[test]
+fn a_ticket_without_the_record_is_invalid_unless_the_client_name_is_asked_for() {
+    for lookup in LOOKUPS {
+        let config = by(lookup, AccountFrom::Directory);
+        assert_eq!(verdict(one(config, recordless())), Verdict::Invalid);
+    }
+    for (lookup, expected) in [
+        (LookupBy::Name, "alice"),
+        (LookupBy::Principal, "alice@COQUI.TEST"),
+    ] {
+        let config = by(lookup, AccountFrom::Principal);
+        let Verdict::Valid(lookup) = verdict(one(config, recordless())) else {
+            panic!("expected valid");
+        };
+        assert_eq!(
+            (lookup.by.as_str(), lookup.value.as_str()),
+            ("name", expected)
+        );
+        let claims = lookup.claims.unwrap();
+        assert_eq!(claims.get("principal"), ["alice@COQUI.TEST"]);
+        assert!(!claims.values.contains_key("account"));
+    }
+}
+
+/// A record that cannot be taken is not one that is absent: the client name does not stand in.
+#[test]
+fn a_record_that_could_not_be_taken_is_invalid_under_either_setting() {
+    let mut refused = recordless();
+    refused.record_refused = true;
+    for from in [AccountFrom::Directory, AccountFrom::Principal] {
+        let config = by(LookupBy::Name, from);
+        assert_eq!(verdict(one(config, refused.clone())), Verdict::Invalid);
+    }
+}
+
+#[test]
+fn a_directorys_names_without_the_directory_are_refused_at_build() {
+    for lookup in [LookupBy::Downlevel, LookupBy::Sid] {
+        let error = Negotiate::new(by(lookup, AccountFrom::Principal)).unwrap_err();
+        assert!(
+            error.message.contains("account_from") && error.message.contains("lookup"),
+            "{error:?}"
+        );
+    }
+}
+
+/// A ticket whose client name is alice's and whose record names `name` in `domain`.
+fn recorded(name: &str, domain: &str) -> Established {
+    let mut established = recordless();
+    established.take_record(Some(Account {
+        name: name.to_owned(),
+        domain: domain.to_owned(),
+        sid: "S-1-5-21-1-2-3-1105".to_owned(),
+    }));
+    established
+}
+
+/// What either platform reads goes through the engine: the record's names, and no client name in
+/// place of a record that could not be taken.
+#[test]
+fn a_record_the_platform_took_decides_and_one_it_could_not_take_is_refused() {
+    for (lookup, expected) in [
+        (LookupBy::Name, "bob"),
+        (LookupBy::Principal, "bob@COQUI.TEST"),
+        (LookupBy::Downlevel, "COQUI\\bob"),
+        (LookupBy::Sid, "S-1-5-21-1-2-3-1105"),
+    ] {
+        let config = by(lookup, AccountFrom::Directory);
+        let Verdict::Valid(lookup) = verdict(one(config, recorded("bob", "COQUI"))) else {
+            panic!("expected valid");
+        };
+        assert_eq!(lookup.value, expected);
+    }
+    let mut refused = alice();
+    refused.take_record(None);
+    for from in [AccountFrom::Directory, AccountFrom::Principal] {
+        let config = by(LookupBy::Name, from);
+        assert_eq!(verdict(one(config, refused.clone())), Verdict::Invalid);
+    }
+}
+
+/// A directory reads `name@domain` and `DOMAIN\name` as an account of that domain.
+#[test]
+fn a_record_whose_name_would_be_read_as_another_domains_is_refused() {
+    for (name, domain) in [
+        ("bob@other.test", "COQUI"),
+        ("@", "COQUI"),
+        ("OTHER\\bob", "COQUI"),
+        ("bob\n", "COQUI"),
+        ("bob\0", "COQUI"),
+        ("", "COQUI"),
+        ("bob", ""),
+        ("bob", "OTHER\\COQUI"),
+        ("bob", "a@COQUI"),
+    ] {
+        for from in [AccountFrom::Directory, AccountFrom::Principal] {
+            let config = by(LookupBy::Name, from);
+            assert_eq!(
+                verdict(one(config, recorded(name, domain))),
+                Verdict::Invalid,
+                "{name:?} {domain:?}"
+            );
+        }
+    }
 }
 
 #[test]
 fn a_machine_account_is_unknown_unless_admitted() {
     let mut machine = alice();
     machine.principal = Some("WORKSTATION$@COQUI.TEST".to_owned());
-    assert_eq!(verdict(one(config(), machine.clone())), Verdict::Unknown);
-    let mut config = config();
-    config.machine_accounts = true;
-    assert!(matches!(verdict(one(config, machine)), Verdict::Valid(_)));
+    machine.account = Some("WORKSTATION$".to_owned());
+    // Either name says so: the record's, and the client's.
+    let mut by_record = machine.clone();
+    by_record.principal = Some("workstation@COQUI.TEST".to_owned());
+    let mut by_client = machine.clone();
+    by_client.account = Some("workstation".to_owned());
+    let mut admitting = config();
+    admitting.machine_accounts = true;
+    for machine in [machine, by_record, by_client] {
+        assert_eq!(verdict(one(config(), machine.clone())), Verdict::Unknown);
+        assert!(matches!(
+            verdict(one(admitting.clone(), machine)),
+            Verdict::Valid(_)
+        ));
+    }
 }
 
 #[test]
@@ -207,6 +372,37 @@ fn a_realm_the_service_does_not_serve_is_unknown_until_listed() {
     ));
     // A list replaces the service's own realm.
     assert_eq!(verdict(one(config, alice())), Verdict::Unknown);
+}
+
+/// The realm is the ticket's, and the domain is the record's: a client of a trusted realm is
+/// `Unknown` until that realm is listed, and is then named in its own domain.
+#[test]
+fn a_ticket_of_a_trusted_realm_is_held_to_its_realm_and_named_in_its_domain() {
+    let mut trusted = alice();
+    trusted.principal = Some("alice@OTHER.TEST".to_owned());
+    trusted.downlevel = Some("OTHER\\alice".to_owned());
+    trusted.sid = Some("S-1-5-21-7-8-9-1104".to_owned());
+    for (lookup, expected) in [
+        // The realm is dropped: the same answer as for the service's own alice.
+        (LookupBy::Name, "alice"),
+        (LookupBy::Principal, "alice@OTHER.TEST"),
+        (LookupBy::Downlevel, "OTHER\\alice"),
+        (LookupBy::Sid, "S-1-5-21-7-8-9-1104"),
+    ] {
+        let mut config = by(lookup, AccountFrom::Directory);
+        assert_eq!(
+            verdict(one(config.clone(), trusted.clone())),
+            Verdict::Unknown
+        );
+        config.realms = vec!["OTHER.TEST".to_owned()];
+        let Verdict::Valid(lookup) = verdict(one(config, trusted.clone())) else {
+            panic!("expected valid");
+        };
+        assert_eq!(lookup.value, expected);
+    }
+    // The record's domain does not make the ticket one of the service's realm, or keep it out.
+    trusted.principal = Some("alice@COQUI.TEST".to_owned());
+    assert!(matches!(verdict(one(config(), trusted)), Verdict::Valid(_)));
 }
 
 #[test]
@@ -243,6 +439,8 @@ fn a_context_that_completes_on_another_package_is_unknown_unless_ntlm_is_on() {
     let mut ntlm = alice();
     ntlm.kerberos = false;
     ntlm.principal = None;
+    ntlm.account = None;
+    ntlm.sid = None;
     ntlm.downlevel = Some("COQUI\\alice".to_owned());
     ntlm.target = None;
     ntlm.service_realm = Some("COQUI".to_owned());
@@ -580,6 +778,7 @@ fn the_defaults_are_the_plans() {
     let config = NegotiateConfig::default();
     assert!(config.service_names.is_empty() && config.realms.is_empty());
     assert_eq!(config.lookup, LookupBy::Name);
+    assert_eq!(config.account_from, AccountFrom::Directory);
     assert!(!config.machine_accounts && !config.ntlm);
     assert_eq!(config.channel_binding, ChannelBinding::Required);
     assert_eq!(config.keytab, None);
@@ -608,10 +807,15 @@ fn the_configuration_reads_writes_and_refuses_unknown_keys() {
     let mut map = coqui_access::guatiao::Map::new();
     map.set("lookup", "principal");
     map.set("channel_binding", "when-sent");
+    map.set("account_from", "principal");
     let read = Described::<NegotiateConfig>::from_value(&Value::from(map)).unwrap();
     assert_eq!(
-        (read.0.lookup, read.0.channel_binding),
-        (LookupBy::Principal, ChannelBinding::WhenSent)
+        (read.0.lookup, read.0.channel_binding, read.0.account_from),
+        (
+            LookupBy::Principal,
+            ChannelBinding::WhenSent,
+            AccountFrom::Principal
+        )
     );
     let mut map = coqui_access::guatiao::Map::new();
     map.set("weakenings", "x");

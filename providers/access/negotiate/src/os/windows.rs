@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use coqui_access::guatiao::library::ProviderError;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, LocalFree, SEC_E_INSUFFICIENT_MEMORY, SEC_E_INTERNAL_ERROR,
-    SEC_E_NO_CREDENTIALS, SEC_E_OK, SEC_E_SECPKG_NOT_FOUND, SEC_I_CONTINUE_NEEDED,
+    CloseHandle, ERROR_NONE_MAPPED, GetLastError, HANDLE, LocalFree, SEC_E_INSUFFICIENT_MEMORY,
+    SEC_E_INTERNAL_ERROR, SEC_E_NO_CREDENTIALS, SEC_E_OK, SEC_E_SECPKG_NOT_FOUND,
+    SEC_I_CONTINUE_NEEDED,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{
     ASC_REQ_ALLOCATE_MEMORY, ASC_REQ_CONNECTION, AcceptSecurityContext, AcquireCredentialsHandleW,
@@ -22,14 +23,17 @@ use windows_sys::Win32::Security::Authentication::Identity::{
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Credentials::SecHandle;
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_USER, TokenUser};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, LookupAccountSidW, PSID, SID_NAME_USE, SidTypeComputer, SidTypeUser,
+    TOKEN_USER, TokenUser,
+};
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNameDnsDomain, ComputerNameDnsFullyQualified, GetComputerNameExW,
 };
 
 use super::Opened;
 use crate::config::NegotiateConfig;
-use crate::engine::{Acceptor, Context, Established, Progress, Refused};
+use crate::engine::{Acceptor, Account, Context, Established, Progress, Refused};
 
 /// `SECURITY_NATIVE_DREP`.
 const NATIVE_DREP: u32 = 0x10;
@@ -59,6 +63,7 @@ impl Drop for Credentials {
 struct Windows {
     credentials: Arc<Credentials>,
     service_realm: Option<String>,
+    machine_accounts: bool,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -163,6 +168,7 @@ pub(crate) fn open(config: &NegotiateConfig) -> Result<Opened, ProviderError> {
         acceptor: Box::new(Windows {
             credentials: Arc::new(Credentials(handle)),
             service_realm,
+            machine_accounts: config.machine_accounts,
         }),
         derived_service_names: derived,
     })
@@ -175,6 +181,7 @@ impl Acceptor for Windows {
             handle: SecHandle::default(),
             started: false,
             service_realm: self.service_realm.clone(),
+            machine_accounts: self.machine_accounts,
         }))
     }
 }
@@ -184,6 +191,136 @@ struct WindowsContext {
     handle: SecHandle,
     started: bool,
     service_realm: Option<String>,
+    machine_accounts: bool,
+}
+
+/// An access token, closed on drop.
+struct Token(HANDLE);
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        // SAFETY: the handle was given to this process to close, and is closed once.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+impl Token {
+    /// The user of the token.
+    fn user(&self) -> Option<User> {
+        let mut length = 0u32;
+        // SAFETY: a null buffer asks for the length.
+        unsafe {
+            GetTokenInformation(self.0, TokenUser, ptr::null_mut(), 0, &mut length);
+        }
+        let mut buffer = vec![0u8; length as usize];
+        // SAFETY: `buffer` holds `length` bytes.
+        let ok = unsafe {
+            GetTokenInformation(
+                self.0,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        };
+        (ok != 0 && buffer.len() >= std::mem::size_of::<TOKEN_USER>()).then_some(User(buffer))
+    }
+}
+
+/// What `GetTokenInformation` wrote for `TokenUser`: a `TOKEN_USER` and the security identifier it
+/// points at, in one buffer.
+struct User(Vec<u8>);
+
+impl User {
+    /// The security identifier, which lives as long as the buffer.
+    fn sid(&self) -> PSID {
+        // SAFETY: the buffer holds a whole `TOKEN_USER`, as `Token::user` checked.
+        unsafe { ptr::read_unaligned(self.0.as_ptr().cast::<TOKEN_USER>()) }
+            .User
+            .Sid
+    }
+
+    /// The security identifier as `S-1-5-...`.
+    fn text(&self) -> Option<String> {
+        let mut string = ptr::null_mut();
+        // SAFETY: a valid identifier and an out-pointer; the string it allocates is read, then
+        // released once.
+        unsafe {
+            if ConvertSidToStringSidW(self.sid(), &mut string) == 0 {
+                return None;
+            }
+            let text = read_wide(string);
+            LocalFree(string.cast());
+            text
+        }
+    }
+
+    /// The account of the user, or `None` for one that has no name or is not a person's or a
+    /// machine's.
+    fn account(&self, machine_accounts: bool) -> Result<Option<Account>, Refused> {
+        // SAFETY: the identifier is valid while `self` is.
+        let Some((domain, name)) = (unsafe { account_name(self.sid(), machine_accounts) })? else {
+            return Ok(None);
+        };
+        Ok(self.text().map(|sid| Account { name, domain, sid }))
+    }
+}
+
+/// Whether a name of this kind is an account's that may sign in.
+fn signs_in(kind: SID_NAME_USE, machine_accounts: bool) -> bool {
+    kind == SidTypeUser || (kind == SidTypeComputer && machine_accounts)
+}
+
+/// What a failed lookup of an identifier says: there is no such account, or it could not be found
+/// out. Windows gives the first for some network time-outs too; both take nobody.
+fn not_looked_up(code: u32) -> Result<(), Refused> {
+    if code == ERROR_NONE_MAPPED {
+        return Ok(());
+    }
+    Err(Refused::Failed(ProviderError::internal(&format!(
+        "the account of the client's token could not be looked up (error {code})"
+    ))))
+}
+
+/// The domain and the name of the account an identifier belongs to, as this machine's domain knows
+/// them. May ask a domain controller.
+///
+/// # Safety
+///
+/// `sid` points at a valid security identifier.
+unsafe fn account_name(
+    sid: PSID,
+    machine_accounts: bool,
+) -> Result<Option<(String, String)>, Refused> {
+    // A user name takes at most 256 units and a domain name 255.
+    let (mut name, mut domain) = ([0u16; 512], [0u16; 512]);
+    let (mut name_length, mut domain_length) = (name.len() as u32, domain.len() as u32);
+    let mut kind: SID_NAME_USE = 0;
+    // SAFETY: the caller's identifier, two buffers of the lengths given and valid out-pointers. A
+    // null system name asks this machine, which asks its domain.
+    let (found, code) = unsafe {
+        let found = LookupAccountSidW(
+            ptr::null(),
+            sid,
+            name.as_mut_ptr(),
+            &mut name_length,
+            domain.as_mut_ptr(),
+            &mut domain_length,
+            &mut kind,
+        );
+        (found != 0, GetLastError())
+    };
+    if !found {
+        return not_looked_up(code).map(|()| None);
+    }
+    if !signs_in(kind, machine_accounts) {
+        return Ok(None);
+    }
+    let text =
+        |buffer: &[u16], length: u32| String::from_utf16(buffer.get(..length as usize)?).ok();
+    Ok(text(&domain, domain_length).zip(text(&name, name_length)))
 }
 
 // SAFETY: a security context handle may move between threads; the engine never uses one from two
@@ -233,7 +370,7 @@ impl WindowsContext {
         (status == SEC_E_OK).then_some(value)
     }
 
-    fn established(&self, bound: bool, binding_reported: bool) -> Established {
+    fn established(&self, bound: bool, binding_reported: bool) -> Result<Established, Refused> {
         let mut established = Established {
             bound,
             binding_reported,
@@ -251,13 +388,6 @@ impl WindowsContext {
                 established.kerberos =
                     name.is_some_and(|name| name.eq_ignore_ascii_case("Kerberos"));
                 FreeContextBuffer(info.PackageInfo.cast());
-            }
-        }
-        if let Some(names) = self.query::<SecPkgContext_NamesW>(SECPKG_ATTR_NAMES) {
-            // SAFETY: SSPI allocated the string; freed once.
-            unsafe {
-                established.downlevel = read_wide(names.sUserName);
-                FreeContextBuffer(names.sUserName.cast());
             }
         }
         if established.kerberos
@@ -285,53 +415,35 @@ impl WindowsContext {
         {
             established.expires_unix = Some(span.tsExpiry / 10_000_000 - FILETIME_EPOCH_SECONDS);
         }
-        established.sid = self.sid();
-        established
-    }
-
-    /// The client's security identifier, as `S-1-5-...`.
-    fn sid(&self) -> Option<String> {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: `token` receives a handle this function closes.
-        if unsafe { QuerySecurityContextToken(&self.handle, ptr::from_mut(&mut token).cast()) }
-            != SEC_E_OK
-        {
-            return None;
-        }
-        let mut length = 0u32;
-        // SAFETY: a null buffer asks for the length.
-        unsafe {
-            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut length);
-        }
-        let mut buffer = vec![0u8; length as usize];
-        // SAFETY: `buffer` holds `length` bytes.
-        let ok = unsafe {
-            GetTokenInformation(
-                token,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                length,
-                &mut length,
-            )
-        };
-        let mut text = None;
-        if ok != 0 && buffer.len() >= std::mem::size_of::<TOKEN_USER>() {
-            // SAFETY: `GetTokenInformation` wrote a `TOKEN_USER` whose SID points inside `buffer`;
-            // `ConvertSidToStringSidW` allocates a string that `LocalFree` releases.
-            unsafe {
-                let user = ptr::read_unaligned(buffer.as_ptr().cast::<TOKEN_USER>());
-                let mut string = ptr::null_mut();
-                if ConvertSidToStringSidW(user.User.Sid, &mut string) != 0 {
-                    text = read_wide(string);
-                    LocalFree(string.cast());
+        let user = self.token().and_then(|token| token.user());
+        if established.kerberos {
+            // Windows makes the token from the ticket's record. No status is documented to mean that
+            // a context has no token, so none is a record that could not be taken.
+            let account = match &user {
+                Some(user) => user.account(self.machine_accounts)?,
+                None => None,
+            };
+            established.take_record(account);
+        } else {
+            if let Some(names) = self.query::<SecPkgContext_NamesW>(SECPKG_ATTR_NAMES) {
+                // SAFETY: SSPI allocated the string; freed once.
+                unsafe {
+                    established.downlevel = read_wide(names.sUserName);
+                    FreeContextBuffer(names.sUserName.cast());
                 }
             }
+            established.sid = user.and_then(|user| user.text());
         }
-        // SAFETY: `token` is the handle `QuerySecurityContextToken` made.
-        unsafe {
-            CloseHandle(token);
-        }
-        text
+        Ok(established)
+    }
+
+    /// The token of the client, which the context completed for.
+    fn token(&self) -> Option<Token> {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: a live context; `token` receives a handle to close.
+        let status =
+            unsafe { QuerySecurityContextToken(&self.handle, ptr::from_mut(&mut token).cast()) };
+        (status == SEC_E_OK).then_some(Token(token))
     }
 }
 
@@ -423,7 +535,7 @@ impl Context for WindowsContext {
                 // The result buffer starts at zero and every value SSPI writes is a flag, so
                 // zero after a call that was given a binding is a buffer it left alone.
                 let reported = binding.is_some() && result.flags != 0;
-                Ok(Progress::Done(reply, self.established(bound, reported)))
+                Ok(Progress::Done(reply, self.established(bound, reported)?))
             }
             SEC_E_INSUFFICIENT_MEMORY
             | SEC_E_INTERNAL_ERROR
@@ -432,6 +544,83 @@ impl Context for WindowsContext {
                 "the Negotiate package could not take the token (status {status:#x})"
             )))),
             _ => Err(Refused::Rejected),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Security::Authentication::Identity::{
+        GetUserNameExW, NameSamCompatible,
+    };
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{SidTypeAlias, SidTypeGroup, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    use super::*;
+
+    /// The names an identifier in text gives.
+    fn named(sid: &str) -> Result<Option<(String, String)>, Refused> {
+        let text = wide(sid);
+        let mut parsed = ptr::null_mut();
+        // SAFETY: NUL-terminated text and an out-pointer; the identifier is released once, after
+        // its use.
+        unsafe {
+            assert_ne!(ConvertStringSidToSidW(text.as_ptr(), &mut parsed), 0);
+            let answer = account_name(parsed, true);
+            LocalFree(parsed.cast());
+            answer
+        }
+    }
+
+    /// The failures name nobody: the user is the one who runs the tests.
+    #[test]
+    fn the_processs_own_token_names_the_user_the_system_does() {
+        let mut handle: HANDLE = ptr::null_mut();
+        // SAFETY: the process's own token, opened to be read, with a valid out-pointer.
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) };
+        assert_ne!(opened, 0);
+        let user = Token(handle).user().expect("a token has a user");
+        let Ok(Some(account)) = user.account(false) else {
+            panic!("the user of this process has no account name");
+        };
+        let mut buffer = [0u16; 512];
+        let mut length = buffer.len() as u32;
+        // SAFETY: a buffer of `length` units.
+        let named = unsafe { GetUserNameExW(NameSamCompatible, buffer.as_mut_ptr(), &mut length) };
+        assert!(named, "the system names the user");
+        let system = String::from_utf16(&buffer[..length as usize]).unwrap();
+        let ours = format!("{}\\{}", account.domain, account.name);
+        assert!(ours.eq_ignore_ascii_case(&system), "another name");
+        assert!(account.sid.starts_with("S-1-"));
+    }
+
+    #[test]
+    fn a_group_and_an_identifier_of_nobody_name_no_account() {
+        // The administrators' group, and an identifier of the built-in domain nobody has.
+        for sid in ["S-1-5-32-544", "S-1-5-32-9999"] {
+            assert!(matches!(named(sid), Ok(None)), "{sid}");
+        }
+    }
+
+    #[test]
+    fn a_machine_signs_in_where_machine_accounts_do_and_a_group_never() {
+        assert!(signs_in(SidTypeUser, false));
+        assert!(!signs_in(SidTypeComputer, false) && signs_in(SidTypeComputer, true));
+        for kind in [SidTypeGroup, SidTypeAlias, 0] {
+            assert!(!signs_in(kind, true), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_lookup_that_could_not_be_done_is_a_failure_and_no_account_is_not() {
+        assert!(not_looked_up(ERROR_NONE_MAPPED).is_ok());
+        // RPC_S_SERVER_UNAVAILABLE, ERROR_TRUSTED_DOMAIN_FAILURE, ERROR_INSUFFICIENT_BUFFER.
+        for code in [1722, 1788, 122] {
+            assert!(
+                matches!(not_looked_up(code), Err(Refused::Failed(_))),
+                "{code}"
+            );
         }
     }
 }
