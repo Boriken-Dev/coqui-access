@@ -41,27 +41,79 @@ none, and `required` then refuses.
 
 After the mechanism accepts a token the provider checks, in order: the package the context
 completed on (Kerberos, unless `ntlm`), the channel binding (`channel_binding`), the service name
-the ticket was issued for (`service_names`), the client's name (a machine account ends in `$`,
-`machine_accounts`) and its realm (`realms`). A token the mechanism refuses, and a token seen
+the ticket was issued for (`service_names`), the account it belongs to (`account_from`, below; a machine
+account ends in `$`, `machine_accounts`) and the client's realm (`realms`). A token the mechanism refuses, and a token seen
 before within twice the clock skew, are `Invalid`. A raw NTLM token with `ntlm` off, a realm not
 allowed and a machine account are `Unknown`: not this provider's, so the consumer falls back.
 
-The answer is `Valid(Lookup)`, by `name` (the user part, or the principal, or `DOMAIN\user`) or by
-`id` (the SID), with the claims `principal` and `realm` (and, on Windows, `downlevel` and `sid`)
-for a matcher to tie to a directory account. Who the person is, and their groups, are the
-directory's to say.
+The answer is `Valid(Lookup)`, by `name` or by `id` (the SID), with the claims `principal`, `realm`,
+`account`, `downlevel` and `sid` for a matcher to tie to a directory account. Who the person is, and
+their groups, are the directory's to say.
+
+## Which account a ticket belongs to
+
+A ticket carries a client name, `alice@REALM`, which is what the client asked for a ticket as. In
+Active Directory that may be the account's name (its sAMAccountName) or its userPrincipalName, whose
+user part need not be the account's name and may be another account's. The directory says which
+account it is in a record of its own inside the ticket, the PAC: the account's name, its domain and
+its security identifier. With `account_from` set to `directory`, the default, that record is what is
+answered.
+
+- **Linux**: the PAC's logon information (`KERB_VALIDATION_INFO`, MS-PAC section 2.5), when
+  the PAC is signed with the service's key and holds this ticket's client name and time. libkrb5
+  is asked for that check itself, with the keytab's keys, and its answer decides.
+- **Windows**: the token the system made for the client from the same record. Its security identifier
+  is read from it, and the domain and the name are what Windows answers for that identifier
+  (`LookupAccountSidW`), which may ask a domain controller. The names SSPI gives for the context are
+  not used for a Kerberos ticket.
+
+| `lookup` | The ticket has the record | No record, `directory` | No record, `principal` |
+| --- | --- | --- | --- |
+| `name` | the account's name | `Invalid` | the user part of the client name |
+| `principal` | the account's name `@` the ticket's realm | `Invalid` | the client name |
+| `downlevel` | `DOMAIN\name`, of the record | `Invalid` | refused at build |
+| `sid` | the account's identifier, of the record | `Invalid` | refused at build |
+
+**A realm without a directory sets `account_from = principal`.** The tickets of MIT Kerberos and
+Heimdal alone carry no such record, so under the default every one of them is `Invalid`. In such a
+realm the administrator gives the names and the client name is the account's. A record that is there
+all the same is used, so the setting changes nothing for a domain's tickets, except for a service
+whose tickets the domain leaves the record out of (`NO_AUTH_DATA_REQUIRED` on its account): there
+the client name would be taken, so keep the default and let the domain put the record in.
+
+A record that is there and cannot be taken is `Invalid` under either setting: its signature is not
+the service key's, it is not this ticket's, it cannot be read, or its `UserId` is 0, which leaves
+the account's identifier to a list of groups. So is one whose account name or domain is empty or holds
+`@`, `\` or a control character: a directory reads `name@domain` as an account of another domain.
+
+On Windows a token that cannot be had or read, an identifier Windows has no account for, and an
+account that is neither a user's nor (with `machine_accounts`) a computer's are such records too.
+Windows does not say that a ticket had no record, so the "No record" columns are Linux's, and on
+Windows a ticket is never answered by its client name. A lookup that could not be done, with no domain
+controller to ask, is an error of the provider and not an answer about the client; Windows reports
+some network time-outs as an identifier without an account, and those are `Invalid`.
+
+The claim `principal` is the ticket's own text, for a log or a person to read. Do not find an account
+by it; `account`, `downlevel` and `sid` are the account's.
+
+A client of a trusted realm is held to the ticket's realm: it is `Unknown` until `realms` lists it.
+**Where more than one realm is listed, look up by `principal` (`alice@OTHER`) or `sid`.** `name` does
+not tell that realm's `alice` from the service's own, and `downlevel` does not for certain: the
+trusted realm's KDC writes the NetBIOS name in the record. The record's domain is not compared with
+the ticket's realm, since one is a NetBIOS name and the other a realm.
 
 ## Settings
 
 Every setting is described field by field, so a host compares it against the profile a person
-chose, and none is refused by the provider. The defaults:
+chose, and no value is refused by the provider, only the pair the table names. The defaults:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `service_names` | derived | Names a ticket may be for. Windows: `HTTP/<DNS name>`; Linux: every `HTTP/` principal of the keytab. List every name an account holds when they share one key. |
 | `realms` | the service's own | Realms a client may be of. |
-| `lookup` | `name` | `name` (the user part: the realm is dropped, so `alice@A` and `alice@B` are one account unless `realms` allows one), `principal`, `downlevel` (Windows), `sid` (Windows). |
-| `machine_accounts` | `false` | Whether a name ending in `$` may sign in. |
+| `lookup` | `name` | `name` (the realm is dropped, so `alice` of two realms is one account unless `realms` allows one), `principal`, `downlevel`, `sid`. |
+| `account_from` | `directory` | `directory` (the directory's record in the ticket) or `principal` (the client name, for a realm of MIT Kerberos or Heimdal alone; not with `downlevel` or `sid`). |
+| `machine_accounts` | `false` | Whether an account whose name or client name ends in `$` may sign in. |
 | `ntlm` | `false` | Whether an exchange that ends on NTLM is taken. |
 | `channel_binding` | `required` | `required`, `when-sent` or `off`. |
 | `keytab` | the GSSAPI default | Linux: a path or `FILE:path`, a credential store of this provider's own. |
@@ -121,10 +173,21 @@ is the person's.
   to the end). A second realm with a trust did not work in the throwaway KDC (it answered
   server-not-found for every cross-realm request), so a user of a trusted realm is covered by
   the engine's tests and by the relabelled realm only.
+- Linux: a throwaway Active Directory domain controller, Samba's, in a container
+  (`COQUI_TEST_SAMBA_DC=podman`): an ordinary ticket, one asked for with an enterprise name whose user
+  part is another account's name, one whose client name has since become another account's, a ticket
+  without the record, and one whose record does not match its signature, by every `lookup`.
+- The reader of the record runs over a buffer that domain controller wrote, every truncation of it
+  and bytes changed at random.
+- Linux: the check of the record's signature runs without a container, over a keytab of several
+  versions and encryption types and records the test signs: each key of the service, another
+  service's key, another client name, another time and a changed bit.
 - Windows: the SSPI calls against tokens that name nobody (malformed tokens, an NTLM negotiate
-  message). A sign-in by a real account needs a domain and is not covered by an automated test.
-  The domain test (on a domain-joined machine, as the service's own identity) must settle two
-  things: that SSPI fills the channel-binding result buffer for a Kerberos client that sent a
-  binding, one that sent none and one that sent a wrong one (until then `required` answers
-  `unsupported` when it stays empty, rather than refusing everyone), and that `expires_unix` is
-  the context's end in UTC and not shifted by the machine's offset.
+  message), and the reading of a token and the lookup of its identifier against the test process's own
+  user, a group and an identifier nobody has. A sign-in by a real account needs a domain and is not
+  covered by an automated test. The domain test (on a domain-joined machine, as the service's own
+  identity) must settle three things: that a ticket whose client name is not the account's gives the
+  account's `DOMAIN\name`; that SSPI fills the channel-binding result buffer for a Kerberos client
+  that sent a binding, one that sent none and one that sent a wrong one (until then `required`
+  answers `unsupported` when it stays empty, rather than refusing everyone); and that `expires_unix`
+  is the context's end in UTC and not shifted by the machine's offset.

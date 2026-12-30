@@ -17,13 +17,17 @@ client's ticket is the credential.
 - **SSPI on Windows, MIT GSSAPI on Linux** — `AcceptSecurityContext` with the `Negotiate`
   package; `gss_accept_sec_context` with the keytab as a credential store of this provider's own
   (never `KRB5_KTNAME`). Other platforms answer `unsupported` at build.
+- **The account from the directory's own record** — an Active Directory domain names the account in
+  every ticket (the PAC: its name, domain and security identifier), and that is what is answered,
+  on Linux as on Windows. The client name of a ticket is only a name the account may sign in with.
 - **Checked after the mechanism** — the client's realm, the service name the ticket was issued
   for, machine accounts, the package the context completed on (Kerberos, unless `ntlm`) and the
   TLS channel binding (RFC 5929 `tls-server-end-point`).
 - **A replay cache of its own** over token digests, and bounded legs, token sizes and pending
   exchanges.
 - **Settings are described, not judged** — `NegotiateConfig` derives `coqui_builder::Describe`, so
-  a host compares a value against the profile a person chose. The provider refuses no value.
+  a host compares a value against the profile a person chose. The provider refuses no value, and one
+  pair (below).
 
 ## Installation
 
@@ -62,6 +66,25 @@ match step {
     NegotiationStep::Continue(next) => { /* send next.token; return next.context with the answer */ }
 }
 ```
+
+## Which account
+
+`account_from` says where the account comes from, and `lookup` which of its names is answered:
+
+| `lookup` | The ticket has the directory's record | No record, `account_from = directory` (the default) | No record, `account_from = principal` |
+| --- | --- | --- | --- |
+| `name` (the default) | `alice`, the account's name | `Invalid` | the user part of the client name |
+| `principal` | `alice@REALM`, the account's name and the ticket's realm | `Invalid` | the client name |
+| `downlevel` | `DOMAIN\alice` | `Invalid` | refused at build |
+| `sid` | `S-1-5-21-...` | `Invalid` | refused at build |
+
+With more than one realm in `realms`, look up by `principal` or `sid`. On Windows the record is read
+through the token the system makes of it, and the account's name is looked up by its identifier,
+which may ask a domain controller.
+
+A realm of MIT Kerberos or Heimdal alone puts no such record in its tickets: **set
+`account_from = principal` there**. The claim `principal` is the ticket's own text; do not find an
+account by it.
 
 `docs/negotiate.md` in the repository describes the exchange, each setting, and what is checked
 where.

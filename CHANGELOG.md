@@ -325,6 +325,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - or `account_check = "off"`.
 
   PAM calls that overlap leave the host's SIGCHLD handler as it was.
+- **`coqui-access-negotiate` answers the account the directory's record in the ticket names.** The new setting `account_from`
+  is `directory` by default: the account's name, its domain and its security identifier are read from the PAC on Linux and,
+  on Windows, from the token the system makes of it, whose identifier is looked up for the domain and the name (this may ask a
+  domain controller). A record that cannot be taken, or whose name or domain is empty or holds `@`, `\` or a control
+  character, is `Invalid` whatever `account_from` says. `lookup` by `downlevel` and `sid` works on Linux too, `principal` is the account's name and the
+  ticket's realm, and a claim `account` holds the name. A Kerberos ticket without the record is `Invalid`. **A realm of MIT
+  Kerberos or Heimdal alone, whose tickets carry none, sets `account_from = "principal"`**, which reads the ticket's client name
+  and is refused at build with `lookup` by `downlevel` or `sid`. The claim `principal` is the ticket's own text and not for
+  finding an account. `machine_accounts` looks at the account's name and at the client name.
 - **`session::Sessions::issue` answers an `Issued`, not `(token, session)`** (breaking): `token`, `session`, `ended` (the
   sessions `per_person` ended to make room) and `trim_error`. A failure to remove older sessions was dropped; it is now
   told there, beside a sign-in that stands all the same.
