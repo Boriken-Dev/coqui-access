@@ -307,6 +307,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **A lookup of `coqui_access_system` on Unix asks PAM whether the account may sign in now, by default** (breaking). It
+  runs the `account` part of `pam_service`, with no password: an account PAM refuses (expired, outside its hours, with a
+  password that must be changed) is not found, and where PAM could not say the lookup is an error. The new setting
+  `account_check` (`AccountCheck`, `SystemAccountsBuilder::account_check`) is `pam`, or `off` to ask nothing and find every
+  account the system knows; `NonDefault::AdmitsDisabledAccounts` reports `off`. It has no effect on Windows. Before
+  taking this version a host on Unix has in place:
+  - a file for its service, `/etc/pam.d/coqui-access` unless `pam_service` names another, with an `account` line beside
+    the `auth` line. Without a file, or with no line in it that PAM reads as an account rule, the provider is not
+    built, also on a system whose `other` service lets people in;
+  - a process that runs as root, if it looks up accounts other than its own and the service uses Linux's `pam_unix`. One that is
+    not root still signs its own account in and looks it up;
+  - with accounts from SSSD, an `access_provider` that looks at disabled ones (`permit`, the default, does not), and with
+    `ad` the service named in `ad_gpo_map_permit = +coqui-access`, or nobody of the domain is found;
+  - with `pam_faillock` before Linux-PAM 1.7.2, a service file whose `account` lines leave it out: there it clears the
+    failure count at every lookup (the crate's `AGENTS.md` has one);
+  - or `account_check = "off"`.
+
+  PAM calls that overlap leave the host's SIGCHLD handler as it was.
 - **`session::Sessions::issue` answers an `Issued`, not `(token, session)`** (breaking): `token`, `session`, `ended` (the
   sessions `per_person` ended to make room) and `trim_error`. A failure to remove older sessions was dropped; it is now
   told there, beside a sign-in that stands all the same.
