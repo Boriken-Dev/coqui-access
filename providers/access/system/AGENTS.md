@@ -183,9 +183,11 @@ their account part looks at what their auth part left:
   `account required pam_unix.so` beside it (read in its source, not measured).
 
 **Accounts from SSSD.** Whether a disabled account of the directory is refused depends on the
-domain's `access_provider` (sssd-ad(5), sssd-ldap(5), sssd-simple(5); not measured): `ad` looks at
+domain's `access_provider` (sssd-ad(5), sssd-ldap(5), sssd-simple(5)): `ad` looks at
 it, and `ldap` does with `ldap_access_order = expire` and `ldap_account_expire_policy = ad`;
-`permit`, the default, and `simple` do not. With `ad`, `ad_gpo_access_control` is on by default and
+`permit`, the default, and `simple` do not. Only
+`simple` was measured, by a process that is not root: somebody outside its list is `None`
+(`PERM_DENIED`), and so is an account SSSD does not know (`USER_UNKNOWN`). With `ad`, `ad_gpo_access_control` is on by default and
 refuses a PAM service it does not know: `ad_gpo_map_permit = +coqui-access`.
 
 **The service's rules hold for every way of signing in.** An account they do not admit (outside an
@@ -218,7 +220,7 @@ helper runs, and a handler that waits for any child can collect it (above). `nor
   directory behind NSS may be remote. With `account_check` `pam` a lookup runs the service's
   account modules each time: `pam_unix` starts its helper `unix_chkpwd` (as root too), and
   `pam_sss` or `pam_ldap` may ask a server. PAM and its modules may write a log or audit record for
-  each lookup. Call it from a blocking thread; cache what is asked
+  each lookup, with the account's name (`pam_sss` writes one for each refusal). Call it from a blocking thread; cache what is asked
   often.
 - **An unknown name is `Unknown`, sooner than a wrong password is `Invalid`**: the time
   tells whether an account exists. Most systems publish their account list anyway.
