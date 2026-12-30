@@ -15,7 +15,15 @@ coqui-access.workspace = true
 coqui-builder.workspace = true
 guatiao-builder.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+data-encoding.workspace = true
+getrandom.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile.workspace = true
+
 [target.'cfg(unix)'.dependencies]
+libc.workspace = true
 nonstick.workspace = true
 uzers.workspace = true
 

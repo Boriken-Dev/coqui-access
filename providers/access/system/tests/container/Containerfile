@@ -1,0 +1,6 @@
+# Throwaway accounts and PAM services for the account check test. Built by the test from this
+# text, never pushed; Fedora's and Debian's images already hold PAM and the account tools.
+ARG BASE=registry.fedoraproject.org/fedora:44
+FROM ${BASE}
+COPY entrypoint.sh /entrypoint.sh
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]

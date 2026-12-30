@@ -123,6 +123,13 @@ jobs:
             | jq -r 'select(.profile.test == true and .target.name == "real_login") | .executable')"
           sudo --preserve-env=COQUI_ACCESS_TEST_SYSTEM_USER,COQUI_ACCESS_TEST_SYSTEM_PASSWORD,COQUI_ACCESS_TEST_SYSTEM_GROUP \
             "$binary" --include-ignored
+      - name: Look the account up once it has expired (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo chage -E 0 coquitest
+          binary="$(cargo test -p coqui-access-system --test expired_account --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "expired_account") | .executable')"
+          sudo --preserve-env=COQUI_ACCESS_TEST_SYSTEM_USER "$binary" --include-ignored
       - name: Remove the throwaway account (Windows)
         if: always() && runner.os == 'Windows'
         shell: powershell
