@@ -724,7 +724,6 @@ dependencies = [
  "coqui-db",
  "coqui-peer",
  "data-encoding",
- "guatiao-serde",
  "passkey-authenticator",
  "passkey-client",
  "passkey-crypto",

@@ -797,6 +797,55 @@ fn the_first_challenge_after_a_flood_has_expired_writes_the_table_a_bounded_numb
     assert_eq!(ceremonies.load().unwrap().records.len(), 1);
 }
 
+/// The accounts, every one of them disabled by somebody else just before a write to one.
+struct DisabledMeanwhile(Arc<MemoryTable<PasskeyAccount>>);
+
+impl Table<PasskeyAccount> for DisabledMeanwhile {
+    fn load(&self) -> Result<Snapshot<PasskeyAccount>, SourceError> {
+        self.0.load()
+    }
+
+    fn update_one(
+        &self,
+        key: &str,
+        make: &mut UpdateOne<'_, PasskeyAccount>,
+    ) -> Result<(), SourceError> {
+        for mut account in self.0.load()?.records {
+            account.disabled = true;
+            self.0.put(account)?;
+        }
+        self.0.update_one(key, make)
+    }
+}
+
+#[tokio::test]
+async fn an_account_disabled_while_its_passkey_is_checked_does_not_sign_in() {
+    let fixture = fixture();
+    let mut device = Device::new();
+    fixture.enrol("alice", &mut device).await;
+    let passkeys = Passkeys::builder()
+        .rp_id(RP_ID)
+        .origin(ORIGIN)
+        .table(Arc::new(DisabledMeanwhile(fixture.table.clone())))
+        .ceremonies(fixture.ceremonies.clone())
+        .clock(|| START)
+        .build()
+        .unwrap();
+    let challenge = passkeys.challenge(ChallengeRequest::default()).unwrap();
+    let answer = device
+        .authenticate(ORIGIN, &challenge.options)
+        .await
+        .unwrap();
+    let verdict = passkeys
+        .authenticate(Attempt {
+            challenge: Some(challenge.challenge),
+            secret: Some(answer),
+            ..Attempt::default()
+        })
+        .unwrap();
+    assert!(matches!(verdict, Verdict::Invalid), "{verdict:?}");
+}
+
 /// A table that reads what it was given and cannot be written.
 struct ReadOnly(Vec<PasskeyAccount>);
 

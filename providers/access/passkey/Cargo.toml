@@ -15,8 +15,6 @@ coqui-access.workspace = true
 coqui-access-kit.workspace = true
 coqui-builder.workspace = true
 coqui-peer.workspace = true
-# The records hold webauthn-rs's own types through `Serde<T>`, in no format.
-guatiao-serde.workspace = true
 # WebAuthn's wire format is JSON: the options and the browser's answers cross as that text.
 serde_json.workspace = true
 url.workspace = true

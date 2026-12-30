@@ -404,6 +404,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A passkey signs in only while its account is enabled when the sign-in is written down**, not only when the account
+  was read.
 - **Starting a sign-in again ends the session the request brings.** The example host revokes the bearer session
   on `start_again`. The sign-in contract covers cookie cleanup and preserves the existing session when a person
   was asked to authenticate again.
