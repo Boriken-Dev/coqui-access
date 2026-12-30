@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_kit::throttle::Refused::own_tries` and `Refused::tell_in`: whose tries a refusal counted.** A visitor of
+  unknown address, or one whose address found no room among the records, shares a record with others and can be refused
+  by `Limit::Account`, so the limit alone does not say whether `clears_in` tells of their tries. `own_tries` does, and
+  `tell_in` answers `clears_in` only then, for a `Retry-After`.
 - **One answer for a sign-in** (`coqui_access_signin::SignInReply`): a host answers the first question and every step
   with `done`, `more` or `refused`, tagged by `kind`, and a passkey's first call with `PasskeyChallenge`.
   `crates/coqui-access-signin/examples/sign_in_server.rs` is a host on 127.0.0.1 that asks for a password and a code.
