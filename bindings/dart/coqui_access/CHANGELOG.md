@@ -23,5 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `coqui_access_kit::pairing`. `Pairing.ask` shows a code and follows it to signed in or
   refused; `Pairing.take` takes a scanned offer and shows the code to compare. The application
   gives the function that sends a request. `formatPairingCode`, `pairingLink`,
-  `pairingOfferLink` and `readPairingLink` for the screen and the QR code. Plain Dart with no
-  dependency.
+  `pairingOfferLink` and `readPairingLink` for the screen and the QR code. `Asked.leftS` and
+  `PolledWaiting.leftS` are the host's `left_s`, the seconds left when it answered. Plain Dart
+  with no dependency.

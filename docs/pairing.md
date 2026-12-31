@@ -76,9 +76,12 @@ An answer that is lost on the way is not repeated: the device starts again.
 
 ## Time
 
-A device's clock may be wrong by years. It counts from `Asked::left_s`, the seconds left when
-the server answered, and never compares `Asked::ends` with its own clock. A request lasts five
-minutes by default (`lasts_s`), and a device asks again every three seconds (`again_s`).
+The clock of a machine that shows the time may be wrong by years. Both pages, the device's and
+the approving person's, count from `left_s`, the seconds left when the server answered, and
+never compare `ends` with their own clock. The device has it in `Asked` and `Polled::Waiting`,
+the person's page in `Offered` and `Request`. `approve` and `deny` do not read the one in the
+`Request` handed back. A request lasts five minutes by default (`lasts_s`), and a device asks
+again every three seconds (`again_s`).
 
 ## A device written in Dart
 

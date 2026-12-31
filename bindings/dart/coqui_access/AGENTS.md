@@ -134,7 +134,8 @@ final class PairingEnded        {}                                              
 
 `Asked.ends` is Unix seconds by the **server's** clock and is never compared with the device's,
 which may be wrong. `until` is the device's clock at the reply plus `Asked.leftS`, for the
-screen. The code is taken off a failing screen by elapsed time, not by the clock.
+screen. The code is taken off a failing screen by elapsed time, not by the clock. A `waiting`
+reply has its own `left_s` (`PolledWaiting.leftS`), for a caller that drives the requests.
 
 ```dart
 abstract interface class PairingClock { DateTime now(); Duration elapsed(); Timer timer(Duration delay, void Function() run); }
@@ -168,7 +169,7 @@ and throws `PairingReplyError` (`Exception`, `message` names the field, never a 
 final class Asked  { token; String? code; String? compare; int ends; int leftS; int againS;
                      factory Asked.fromData(Object? data, [String what = 'ask']); }
 sealed class Asking { factory Asking.fromData(Object? data); }   // AskingAsked(Asked asked) | AskingFull(Duration againIn)
-sealed class Polled { factory Polled.fromData(Object? data); }   // PolledWaiting(ends, againS) | PolledApproved(reply) | PolledDenied | PolledGone
+sealed class Polled { factory Polled.fromData(Object? data); }   // PolledWaiting(ends, againS, leftS) | PolledApproved(reply) | PolledDenied | PolledGone
 ```
 
 - `again_in` is `[seconds, nanoseconds]`; an absent `code` or `compare` is left out. A whole
