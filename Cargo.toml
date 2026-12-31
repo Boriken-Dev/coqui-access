@@ -23,8 +23,8 @@ coqui-access-acl = { path = "crates/coqui-access-acl" }
 # Address and network lists, at the commit coqui-peer-tls depends on, so a build has one.
 coqui-net-acl = { git = "https://github.com/Boriken-Dev/coqui-net-acl", rev = "c8e7f7c1c566ba050df36277711c369c40f64514" }
 # The waiting queue's bounds, at the commit coqui-peer-tls depends on.
-coqui-peer = { git = "https://github.com/Boriken-Dev/coqui-peer", rev = "02f191f389a6f92e4cd000c18f2393216843b556" }
-coqui-peer-tls = { git = "https://github.com/Boriken-Dev/coqui-peer-tls", rev = "f49e881ecbf1845ff141d29b209048bfffd3544f" }
+coqui-peer = { git = "https://github.com/Boriken-Dev/coqui-peer", rev = "9e3d997394df0a7c9f81a132879f5b178d973a84" }
+coqui-peer-tls = { git = "https://github.com/Boriken-Dev/coqui-peer-tls", rev = "940b732717ca2c5d3daacaf3a1267b92ee86932f" }
 coqui-roles = { path = "crates/coqui-roles" }
 coqui-access-signin = { path = "crates/coqui-access-signin" }
 coqui-access-claims = { path = "crates/coqui-access-claims" }
