@@ -6,7 +6,7 @@ A client's side of signing in to a host built on
 - **Signing in** (`package:coqui_access/sign_in.dart`): a password, a one-time code, a passkey and the rest,
   one step after another, against a host that answers as `coqui_access_signin::SignInReply`.
 - **Signing one device in from another** (`package:coqui_access/pairing.dart`), against a host built on
-  `coqui_access_kit::pairing`.
+  `coqui_access_kit::pairing`: the device that is to be signed in, and the signed-in person who lets it in.
 
 Plain Dart: no Flutter, no `dart:ffi`, no native library, no dependency. It runs on Android
 (32-bit ARM included), iOS, desktop and the web (JavaScript and WebAssembly). Your application
@@ -90,6 +90,8 @@ Nobody types a password on a television:
   approves on. When they approve, the television is signed in as them.
 - **A telephone takes an offer.** A signed-in page shows a QR code; the telephone scans it,
   shows a code to compare, and is signed in once the person confirms on that page.
+
+`Pairing` is the device's side and `PairingApprover` the signed-in person's. Neither draws anything.
 
 ### Sending requests
 
@@ -195,11 +197,120 @@ StreamSubscription<PairingState>? scanned(Screen screen, String qr) {
 
 `Screen`, above, stands for your user interface.
 
+### The page a person approves on
+
+`PairingApprover` holds the calls and the state of the page; what it looks like is yours. As for the
+device, one function sends a request, here as the signed-in person (a browser adds their cookie by
+itself). What it throws for a person who is not signed in reaches the page as it is:
+
+```dart
+final class NotSignedIn implements Exception {}
+
+Future<Object?> sendAsPerson(PairingApproverRequest request) async {
+  final reply = await client
+      .post(
+        host.resolve('pairing/${request.call.name}'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode(request.body),
+      )
+      .timeout(const Duration(seconds: 15));
+  if (reply.statusCode == 401) throw NotSignedIn();
+  if (reply.statusCode != 200) {
+    throw Exception('${request.call.name}: status ${reply.statusCode}');
+  }
+  return jsonDecode(utf8.decode(reply.bodyBytes));
+}
+
+final approver = PairingApprover(send: sendAsPerson);
+```
+
+`approver.find(code)` looks up a device's code, and `approver.offer()` makes an offer to show as a QR
+code. Both answer the same kind of stream:
+
+```dart
+StreamSubscription<PairingApproverState> follow(
+  Screen screen,
+  Stream<PairingApproverState> states,
+) => states.listen((state) {
+  switch (state) {
+    case PairingOfferShown(:final offer, :final until):
+      screen.qr(
+        pairingOfferLink('https://host.example/pair', offer),
+        until: until,
+      );
+    case PairingDeviceShown(:final request):
+      screen.confirm(
+        // Ask: does the device in front of you show this code?
+        name: request.device,
+        address: request.address,
+        code: formatPairingCode(request.compare ?? request.code!),
+        yes: () => approver.approve(request),
+        no: () => approver.deny(request),
+      );
+    case PairingApproved() || PairingFetched():
+      screen.say('Approved. Waiting for the device.');
+    case PairingDeviceSignedIn(:final request):
+      screen.say('${request.device} signed in.');
+    case PairingRequestDenied():
+      screen.say('Refused.');
+    case PairingRequestEnded():
+      screen.say('It ended.'); // Offer again only when the person asks.
+    case PairingNotFound():
+      screen.say('No such code.');
+    case PairingLookupRefused(:final againIn):
+      screen.say('Too many wrong codes. Wait ${againIn.inSeconds} s.');
+    case PairingApproverFailed(:final error, :final shown):
+      // Sent again by itself; cancel when the person has to sign in.
+      if (error is NotSignedIn) {
+        screen.signInAgain();
+      } else {
+        screen.offline(keep: shown != null);
+      }
+  }
+});
+```
+
+- A code goes to the host as the person typed it: the host ignores case, spaces and dashes, and reads
+  I and L as 1 and O as 0.
+- `approve` and `deny` take the request of the state the person was shown, so they never answer for
+  another device. They answer `false` when it was no longer possible, and throw when the request failed.
+- The stream ends by itself once the device signed in, was refused, or the request ended. When the page
+  is left, `await subscription.cancel()`.
+
+### Signing in first
+
+Somebody who points a telephone's camera at a television may not be signed in on the telephone. Read
+the link when the page opens, before anything navigates, keep what it carries, and go on once they are:
+
+```dart
+Future<void> opened(Screen screen, String address) async {
+  switch (readPairingLink(address)) {
+    case final ScannedCode scanned:
+      screen.clearFragment();
+      await screen.signedInPerson();
+      follow(screen, approver.find(scanned.code));
+    case ScannedOffer(:final offer):
+      // This telephone is the device to sign in: nobody signs in first.
+      pairing.take(offer, 'Telephone').listen(screen.taking);
+    case null:
+      screen.typeCode();
+  }
+}
+```
+
+Where signing in leaves the page (another site signs the person in), keep the code in the storage of
+that tab, such as `sessionStorage`, and remove it once read. Never put a code or an offer in a query
+string, in the address to come back to, or in a log.
+
+`Screen`, above, stands for your user interface.
+
 ### What the host does
 
-One route per `PairingCall`, each taking the request's `body` and calling the method of
-`Pairings` of the same name. The kit's example `pairing_server.rs`
+One route per `PairingCall` and per `PairingApproverCall`, each taking the request's `body` and
+calling the method of `Pairings` of the same name. The kit's example `pairing_server.rs`
 (`crates/coqui-access-kit/examples/`) is a whole one.
+
+The device's routes:
 
 | Route | Body | Reply |
 | --- | --- | --- |
@@ -208,26 +319,35 @@ One route per `PairingCall`, each taking the request's `body` and calling the me
 | `poll` | `{token}` | `Polled` as a value; for an approval, the host's own reply |
 | `cancel` | `{token}` | anything |
 
+The signed-in person's routes, where the host takes who asks from their session, never from the body:
+
+| Route | Body | Reply |
+| --- | --- | --- |
+| `find` | `{code}` | `Lookup` as a value |
+| `offer` | `{}` | `Offered` as a value |
+| `request` | `{id}` | `Request` as a value, or `null` |
+| `approve`, `deny` | the request as it was shown | `true` or `false` |
+
 - **On an approval** the host looks the person up, asks its sign-in policy, issues a session,
   calls `signed_in`, and replies `{"kind": "approved", ...}` with whatever the device needs:
   its own session, never `Approved`. The whole reply arrives in `PairingSignedIn.reply`.
 - **A browser** on another origin needs the routes to allow it (CORS).
+- **With a cookie** signing the person in, their routes check the request's origin.
 
-### The page a person approves on
+### The links
 
-`pairingLink(page, code)` puts the code in the fragment, which no server or proxy is sent. The
-page must keep it before sending anybody to sign in, show the device's name, address and code,
-and ask whether that code is on the screen in front of them: somebody can start a request on
-their own device and send the link.
+`pairingLink(page, code)` puts the code in the fragment, which no server or proxy is sent. The page a
+person approves on shows the device's name, address and code, and asks whether that code is on the
+screen in front of them: somebody can start a request on their own device and send the link.
 
-For the telephone's direction the page shows a QR code of `pairingOfferLink(page, offer)`, or
-of the same link from the kit's `offer_link`. `readPairingLink` tells the two kinds of link
-apart by `code=` and `offer=`. An offer's link is a secret until the offer ends: show it to the
-signed-in person alone, and keep it out of logs.
+For the telephone's direction the page shows a QR code of `pairingOfferLink(page, offer)`, or of the
+same link from the kit's `offer_link`. `readPairingLink` tells the two kinds of link apart by `code=`
+and `offer=`. An offer's link is a secret until the offer ends: show it to the signed-in person alone,
+and keep it out of logs.
 
 ## Secrets
 
 A password, a code, a key, a token and an offer each help to sign somebody in. They are sent in a request's body: keep them out of
 logs, and out of every URL but the offer's own link. No `toString` of this package and no error of its own shows a password, a key, a token,
-an offer, a code, a challenge or what a host replied. What your sender threw is handed on
-as it was (`PairingFailed.error`, or the call's own error).
+an offer, a code, a challenge, a device's name or address, or what a host replied. What your sender threw
+is handed on as it was (`PairingFailed.error`, `PairingApproverFailed.error`, or the call's own error).

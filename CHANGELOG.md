@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   native library, VM and web. `crates/coqui-access-kit/examples/pairing_server.rs` is a host for it on 127.0.0.1.
 - **The Dart package signs in** (`package:coqui_access/sign_in.dart`): a client for a host that answers as
   `SignInReply`, keeping the waiting sign-in's token between steps.
+- **The Dart package also has the approving person's side of pairing** (`PairingApprover`): a page looks up a
+  typed or scanned code, or shows an offer, asks the person about the device, approves or denies, and says when the
+  device signed in.
 - **`db::AccessTables::change`: records of several kinds in one transaction.** A closure reads, puts and removes through
   an `AccessChange`, naming the `DbTable` of each record; all of it is written or none, with the checks and limits of a
   single `DbTable` write, and each kind that changed moves its revision once. `session::Sessions::import_record` answers

@@ -26,3 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `pairingOfferLink` and `readPairingLink` for the screen and the QR code. `Asked.leftS` and
   `PolledWaiting.leftS` are the host's `left_s`, the seconds left when it answered. Plain Dart
   with no dependency.
+- **The approving person's side of pairing** (same library). `PairingApprover.find` looks up a
+  device's code and `PairingApprover.offer` makes an offer to show; both follow the request from
+  who asks to signed in, denied or ended. `approve` and `deny` answer for the request the person
+  was shown. `Offered`, `ShownRequest` and `Lookup` read the host's replies.

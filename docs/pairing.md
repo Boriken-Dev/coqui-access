@@ -83,8 +83,37 @@ the person's page in `Offered` and `Request`. `approve` and `deny` do not read t
 `Request` handed back. A request lasts five minutes by default (`lasts_s`), and a device asks
 again every three seconds (`again_s`).
 
-## A device written in Dart
+## In Dart
 
-The package `coqui_access` (`bindings/dart/coqui_access`) is the device's side: it asks or
-takes, polls, counts down and reads scanned links, over requests the application makes. Its
-README has a whole example. The kit's example `pairing_server` is a host to try it against.
+The package `coqui_access` (`bindings/dart/coqui_access`) has both sides, over requests the
+application makes and with nothing drawn. Its README has a whole example of each, and the kit's
+example `pairing_server` is a host to try them against.
+
+| | The device | The signed-in person's page |
+| --- | --- | --- |
+| Class | `Pairing` | `PairingApprover` |
+| Starts with | `ask(name)` shows a code; `take(offer, name)` takes a scanned offer | `find(code)` looks up a device's code; `offer()` makes an offer |
+| States | code or comparison code to show, signed in, denied | who asks, approved, fetched, signed in, denied, ended |
+| Then | polls until answered | `approve(request)` or `deny(request)`; follows the request until the device signed in |
+
+Both read a scanned link with `readPairingLink`, send a failed request again with growing pauses,
+and stop every timer when the subscription is cancelled. An offer that ended is followed by a new
+one only when the page asks for it.
+
+### Signing in first
+
+A person who points a telephone's camera at a television's code may have to sign in before the
+page can ask anything. The page reads the link as it opens, keeps the `ScannedPairing`, signs the
+person in, and then goes on:
+
+```dart
+final scanned = readPairingLink(address); // before anything navigates
+await signIn();                           // the application's own
+if (scanned case ScannedCode(:final code)) {
+  approver.find(code).listen(showOnPage); // the application's own
+}
+```
+
+Where signing in leaves the page, the code is kept in the storage of that tab and removed once
+read: never in a query string, in the address to come back to, or in a log. An offer works the
+same way, though the telephone that takes one needs no sign-in first.

@@ -1,5 +1,6 @@
-//! A host of `coqui_access_kit::pairing` on 127.0.0.1: the routes a device calls (as the Dart
-//! package `bindings/dart/coqui_access` does) and the ones the signed-in person approves with.
+//! A host of `coqui_access_kit::pairing` on 127.0.0.1: the routes a device calls and the ones
+//! the signed-in person approves with, as both sides of the Dart package
+//! `bindings/dart/coqui_access` do.
 //! One person, everything in memory, no TLS: an example, not a server to deploy.
 //!
 //! ```text

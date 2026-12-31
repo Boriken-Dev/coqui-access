@@ -2,8 +2,8 @@ name: coqui_access
 description: >-
   A client for signing in to a coqui-access host, and for signing one device in
   from another: a television shows a code a signed-in person approves, or a
-  telephone takes an offer read from a QR code. Plain Dart; the application
-  sends the requests.
+  telephone takes an offer read from a QR code, and the person's page approves
+  it. Plain Dart; the application sends the requests.
 version: 0.1.0
 repository: https://github.com/Boriken-Dev/coqui-access
 publish_to: none
