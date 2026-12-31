@@ -437,6 +437,49 @@ fn only_replaces_in_one_write_and_failing_table_leaves_what_was_held() {
 }
 
 #[test]
+fn only_replaces_an_unowned_peers_certificates_in_one_write() {
+    let table = Arc::new(MemoryTable::new());
+    let peers = MtlsAccounts::builder()
+        .table(table.clone())
+        .build()
+        .unwrap();
+    let first = fp();
+    let second = fp();
+    let replacement = fp();
+    peers
+        .put(AccountPut {
+            groups: Some(vec!["operators".to_owned()]),
+            ..enrol_put("alice", &first, None)
+        })
+        .unwrap();
+    peers.put(enrol_put("alice", &second, None)).unwrap();
+    let before = table.load().unwrap();
+    assert_eq!(before.records.len(), 1);
+    let original = &before.records[0];
+    assert_eq!(original.certificate.as_deref(), Some(first.as_str()));
+    assert_eq!(original.pins.len(), 1);
+    assert_eq!(original.pins[0].value, second);
+
+    peers
+        .put(AccountPut {
+            only: true,
+            ..enrol_put("alice", &replacement, None)
+        })
+        .unwrap();
+
+    let after = table.load().unwrap();
+    assert_eq!(after.revision.get(), before.revision.get() + 1);
+    assert_eq!(after.records.len(), 1);
+    let peer = &after.records[0];
+    assert_eq!(peer.name, "alice");
+    assert_eq!(peer.owner, None);
+    assert_eq!(peer.id, original.id);
+    assert_eq!(peer.groups, ["operators"]);
+    assert_eq!(peer.certificate.as_deref(), Some(replacement.as_str()));
+    assert!(peer.pins.is_empty());
+}
+
+#[test]
 fn remove_last_pin_takes_record_leaves_disabled_and_races_do_not_lose_new_pin() {
     let peers = MtlsAccounts::builder().build().unwrap();
     let p1 = fp();
