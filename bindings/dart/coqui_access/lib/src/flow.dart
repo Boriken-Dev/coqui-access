@@ -7,14 +7,8 @@ import 'dart:async';
 import 'answers.dart';
 import 'clock.dart';
 import 'request.dart';
+import 'run.dart';
 import 'states.dart';
-
-/// The longest wait before a failed request is sent again.
-const _longestRetry = Duration(minutes: 1);
-
-/// The first wait before `ask` or `take` is sent again; a failed `poll` first
-/// waits what the host said to.
-const _firstRetry = Duration(seconds: 1);
 
 const _second = Duration(seconds: 1);
 
@@ -43,8 +37,10 @@ final class Pairing {
   /// the end [PairingSignedIn] or [PairingDenied]. A request that ends without
   /// an answer is asked again, shown by a new code. It never ends by itself
   /// otherwise.
-  Stream<PairingState> ask(String name) =>
-      _Run(send, clock).stream((run) => run.ask(name));
+  Stream<PairingState> ask(String name) {
+    final run = _Run(send, clock);
+    return run.stream(() => run.ask(name));
+  }
 
   /// Takes [offer], read from a QR code, as the telephone does; [name] is what
   /// the approving page shows for the device.
@@ -52,8 +48,10 @@ final class Pairing {
   /// [PairingCompareShown] while the person may approve it, [PairingFailed]
   /// while requests fail, and at the end [PairingSignedIn], [PairingDenied],
   /// [PairingOfferNotTaken] or [PairingEnded]. Nothing is asked again.
-  Stream<PairingState> take(String offer, String name) =>
-      _Run(send, clock).stream((run) => run.take(offer, name));
+  Stream<PairingState> take(String offer, String name) {
+    final run = _Run(send, clock);
+    return run.stream(() => run.take(offer, name));
+  }
 }
 
 /// An answer that arrived, which may itself be `null`, and whether it took more
@@ -61,14 +59,10 @@ final class Pairing {
 typedef _Answer<T> = ({T value, bool retried});
 
 /// One listened stream.
-final class _Run {
-  _Run(this.send, this.clock);
+final class _Run extends PairingRun<PairingState> {
+  _Run(this.send, super.clock);
 
   final PairingSend send;
-  final PairingClock clock;
-
-  late final StreamController<PairingState> _out;
-  var _stopped = false;
 
   /// The token of the request that waits: what `cancel` gives up.
   String? _token;
@@ -82,35 +76,23 @@ final class _Run {
   PairingFailed? _failed;
   Duration _retryAt = Duration.zero;
 
-  Timer? _sleep;
-  Completer<bool>? _woken;
-
-  Stream<PairingState> stream(Future<void> Function(_Run run) flow) {
-    _out = StreamController<PairingState>(
-      onListen: () async {
-        await flow(this);
-        _expiry?.cancel();
-        if (!_stopped) await _out.close();
-      },
-      onCancel: _stop,
-    );
-    return _out.stream;
-  }
+  @override
+  void finished() => _expiry?.cancel();
 
   Future<void> ask(String name) async {
-    while (!_stopped) {
+    while (!stopped) {
       final answer = await _request(
         PairingRequest(PairingCall.ask, {'name': name}),
         _readAsking,
-        _firstRetry,
+        firstRetry,
       );
       if (answer == null) return;
       switch (answer.value) {
         case AskingFull(:final againIn):
-          if (_stopped) return;
+          if (stopped) return;
           final wait = againIn < _second ? _second : againIn;
-          _emit(PairingFull(wait));
-          if (!await _pause(wait)) return;
+          emit(PairingFull(wait));
+          if (!await pause(wait)) return;
         case AskingAsked(:final asked):
           if (!_hold(asked)) return;
           _show(PairingCodeShown(asked.code!, _until(asked)));
@@ -124,17 +106,17 @@ final class _Run {
     final answer = await _request(
       PairingRequest(PairingCall.take, {'offer': offer, 'name': name}),
       _readTaken,
-      _firstRetry,
+      firstRetry,
     );
     if (answer == null) return;
     final asked = answer.value;
     if (asked == null) {
-      if (!_stopped) _emit(const PairingOfferNotTaken());
+      if (!stopped) emit(const PairingOfferNotTaken());
       return;
     }
     if (!_hold(asked)) return;
     _show(PairingCompareShown(asked.compare!, _until(asked)));
-    if (await _wait(asked) is PolledGone) _emit(const PairingEnded());
+    if (await _wait(asked) is PolledGone) emit(const PairingEnded());
   }
 
   static Asking _readAsking(Object? data) {
@@ -158,7 +140,7 @@ final class _Run {
   /// Takes on the request [asked]; gives it up, and answers `false`, when the
   /// stream stopped while it was on its way.
   bool _hold(Asked asked) {
-    if (_stopped) {
+    if (stopped) {
       _giveUp(asked.token);
       return false;
     }
@@ -178,7 +160,7 @@ final class _Run {
 
   void _show(PairingState state) {
     _shown = state;
-    _emit(state);
+    emit(state);
   }
 
   /// The code on the screen, while it lasts.
@@ -197,7 +179,7 @@ final class _Run {
       left.isNegative ? Duration.zero : left,
       null,
     );
-    _emit(over);
+    emit(over);
   }
 
   void _forget() {
@@ -211,27 +193,27 @@ final class _Run {
   Future<Polled?> _wait(Asked asked) async {
     var every = _interval(asked.againS);
     while (true) {
-      if (!await _pause(every)) return null;
+      if (!await pause(every)) return null;
       final answer = await _request(
         PairingRequest(PairingCall.poll, {'token': asked.token}),
         Polled.fromData,
         every,
       );
-      if (answer == null || _stopped) return null;
+      if (answer == null || stopped) return null;
       final polled = answer.value;
       switch (polled) {
         case PolledWaiting(:final againS):
           every = _interval(againS);
           // The code goes back on the screen after a failure.
           final shown = _shown;
-          if (answer.retried && shown != null) _emit(shown);
+          if (answer.retried && shown != null) emit(shown);
         case PolledApproved(:final reply):
           _token = null;
-          _emit(PairingSignedIn(reply));
+          emit(PairingSignedIn(reply));
           return polled;
         case PolledDenied():
           _token = null;
-          _emit(const PairingDenied());
+          emit(const PairingDenied());
           return polled;
         case PolledGone():
           _token = null;
@@ -250,7 +232,7 @@ final class _Run {
     T Function(Object? data) read,
     Duration first,
   ) async {
-    var wait = first > _longestRetry ? _longestRetry : first;
+    var wait = first > longestRetry ? longestRetry : first;
     var retried = false;
     while (true) {
       try {
@@ -258,37 +240,23 @@ final class _Run {
         _failed = null;
         return (value: value, retried: retried);
       } catch (error) {
-        if (_stopped) return null;
+        if (stopped) return null;
         _retryAt = clock.elapsed() + wait;
         final failed = _failed = PairingFailed(error, wait, _lasting);
-        _emit(failed);
+        emit(failed);
         retried = true;
-        if (!await _pause(wait)) return null;
+        if (!await pause(wait)) return null;
         wait *= 2;
-        if (wait > _longestRetry) wait = _longestRetry;
+        if (wait > longestRetry) wait = longestRetry;
       }
     }
   }
 
-  void _emit(PairingState state) {
-    if (!_stopped) _out.add(state);
-  }
-
-  /// Waits [time]. `false` when the stream stopped.
-  Future<bool> _pause(Duration time) {
-    if (_stopped) return Future.value(false);
-    final woken = _woken = Completer<bool>();
-    _sleep = clock.timer(time, () => woken.complete(true));
-    return woken.future;
-  }
-
-  void _stop() {
-    if (_stopped) return;
-    _stopped = true;
+  @override
+  void stop() {
+    if (stopped) return;
+    super.stop();
     _expiry?.cancel();
-    _sleep?.cancel();
-    final woken = _woken;
-    if (woken != null && !woken.isCompleted) woken.complete(false);
     final token = _token;
     _token = null;
     if (token != null) _giveUp(token);

@@ -162,14 +162,14 @@ Map<String, Object?> denied() => {'kind': 'denied'};
 Map<String, Object?> gone() => {'kind': 'gone'};
 
 /// A listened stream and what it said so far.
-final class Watched {
-  Watched(Stream<PairingState> stream) {
+final class Watched<S extends Object> {
+  Watched(Stream<S> stream) {
     subscription = stream.listen(states.add, onDone: () => done = true);
   }
 
-  late final StreamSubscription<PairingState> subscription;
-  final states = <PairingState>[];
+  late final StreamSubscription<S> subscription;
+  final states = <S>[];
   var done = false;
 
-  PairingState get last => states.last;
+  S get last => states.last;
 }

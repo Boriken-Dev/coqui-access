@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The shapes `Asking`, `Asked` and `Polled` of `coqui_access_kit::pairing` have
-// as guatiao values. Written by hand: the classes `dart run guatiao:kind types`
+// The shapes `Asking`, `Asked`, `Polled`, `Offered`, `Request` and `Lookup` of
+// `coqui_access_kit::pairing` have as guatiao values. Written by hand: the classes `dart run guatiao:kind types`
 // writes import `package:guatiao/guatiao.dart`, which is `dart:ffi` on native
 // platforms, and depending on guatiao builds its native library with cargo for
 // every application.
@@ -35,6 +35,19 @@ String? _textOrNone(Map<Object?, Object?> map, String key, String what) =>
 int _number(Map<Object?, Object?> map, String key, String what) =>
     wholeNumber(map[key]) ??
     (throw PairingReplyError('the $what reply has no whole number `$key`'));
+
+/// A length of time, which is `[seconds, nanoseconds]`.
+Duration _length(Map<Object?, Object?> map, String key, String what) {
+  final length = map[key];
+  if (length is List && length.length == 2) {
+    final seconds = wholeNumber(length[0]);
+    final nanos = wholeNumber(length[1]);
+    if (seconds != null && seconds >= 0 && nanos != null && nanos >= 0) {
+      return Duration(seconds: seconds, microseconds: nanos ~/ 1000);
+    }
+  }
+  throw PairingReplyError('the $what reply has no length of time `$key`');
+}
 
 /// What the waiting device holds: `Asked`.
 final class Asked {
@@ -97,20 +110,7 @@ sealed class Asking {
       case 'asked':
         return AskingAsked(Asked.fromData(map));
       case 'full':
-        // A length of time is `[seconds, nanoseconds]`.
-        final length = map['again_in'];
-        if (length is List && length.length == 2) {
-          final seconds = wholeNumber(length[0]);
-          final nanos = wholeNumber(length[1]);
-          if (seconds != null && seconds >= 0 && nanos != null && nanos >= 0) {
-            return AskingFull(
-              Duration(seconds: seconds, microseconds: nanos ~/ 1000),
-            );
-          }
-        }
-        throw PairingReplyError(
-          'the ask reply has no length of time `again_in`',
-        );
+        return AskingFull(_length(map, 'again_in', 'ask'));
       default:
         throw PairingReplyError('the ask reply is of no known `kind`');
     }
@@ -216,4 +216,213 @@ final class PolledGone extends Polled {
 
   @override
   String toString() => 'PolledGone()';
+}
+
+/// What a signed-in person shows for a device to take: `Offered`.
+final class Offered {
+  /// What a signed-in person shows for a device to take.
+  const Offered({
+    required this.id,
+    required this.offer,
+    required this.ends,
+    required this.leftS,
+  });
+
+  /// Reads the `offer` route's reply.
+  factory Offered.fromData(Object? data) {
+    final map = _map(data, 'offer');
+    return Offered(
+      id: _text(map, 'id', 'offer'),
+      offer: _text(map, 'offer', 'offer'),
+      ends: _number(map, 'ends', 'offer'),
+      leftS: _number(map, 'left_s', 'offer'),
+    );
+  }
+
+  /// Names the request, for the `request` route.
+  final String id;
+
+  /// What the QR code carries: a secret until the offer ends.
+  final String offer;
+
+  /// When the offer ends, in Unix seconds by the server's clock. Never compare
+  /// it with the page's clock: see [leftS].
+  final int ends;
+
+  /// How many seconds the offer lasts from when the host answered.
+  final int leftS;
+
+  @override
+  String toString() => 'Offered(ends: $ends, leftS: $leftS)';
+}
+
+/// Where a request has got to: `State`.
+enum RequestState {
+  /// Nobody approved or denied it yet.
+  waiting,
+
+  /// Approved, and the device has not fetched the approval.
+  approved,
+
+  /// The device fetched the approval, and the host has not said it signed in.
+  fetched,
+
+  /// The host said the device signed in.
+  signedIn,
+
+  /// Denied, or whoever approved no longer stood when the device fetched.
+  denied,
+
+  /// Its time is over before the device fetched an approval, or the device
+  /// cancelled it.
+  ended,
+}
+
+const _stateWords = {
+  RequestState.waiting: 'waiting',
+  RequestState.approved: 'approved',
+  RequestState.fetched: 'fetched',
+  RequestState.signedIn: 'signed_in',
+  RequestState.denied: 'denied',
+  RequestState.ended: 'ended',
+};
+
+/// A request as a signed-in person sees it: `Request`.
+final class ShownRequest {
+  /// A request as a signed-in person sees it.
+  const ShownRequest({
+    required this.id,
+    required this.device,
+    this.address,
+    this.code,
+    this.compare,
+    required this.made,
+    required this.ends,
+    required this.leftS,
+    required this.state,
+  });
+
+  /// Reads a route's `Request`; [what] names the route in a refusal.
+  factory ShownRequest.fromData(Object? data, [String what = 'request']) {
+    final map = _map(data, what);
+    final device = map['device'];
+    if (device is! String) {
+      throw PairingReplyError('the $what reply has no text `device`');
+    }
+    return ShownRequest(
+      id: _text(map, 'id', what),
+      device: device,
+      address: _textOrNone(map, 'address', what),
+      code: _textOrNone(map, 'code', what),
+      compare: _textOrNone(map, 'compare', what),
+      made: _number(map, 'made', what),
+      ends: _number(map, 'ends', what),
+      leftS: _number(map, 'left_s', what),
+      state: _stateWords.entries
+          .firstWhere(
+            (word) => word.value == map['state'],
+            orElse: () => throw PairingReplyError(
+              'the $what reply is of no known `state`',
+            ),
+          )
+          .key,
+    );
+  }
+
+  /// Names the request; opens nothing on its own.
+  final String id;
+
+  /// The device's name, as it says of itself; empty while nobody has taken an
+  /// offer.
+  final String device;
+
+  /// The address the device asked from, when the host knows it.
+  final String? address;
+
+  /// The code that was typed, from `find` only: ask whether the device shows it.
+  final String? code;
+
+  /// The comparison code of the device that took an offer: ask whether the
+  /// device shows the same.
+  final String? compare;
+
+  /// When it was made, in Unix seconds by the server's clock.
+  final int made;
+
+  /// When it ends, in Unix seconds by the server's clock. Never compare it with
+  /// the page's clock: see [leftS].
+  final int ends;
+
+  /// How many seconds were left when the host answered.
+  final int leftS;
+
+  /// Where it had got to when the host answered.
+  final RequestState state;
+
+  /// The request as plain data, the body of `approve` and `deny`: what the host
+  /// reads back as `Request`, and refuses for any other device.
+  Map<String, Object?> get data => {
+    'id': id,
+    'device': device,
+    'address': ?address,
+    'code': ?code,
+    'compare': ?compare,
+    'made': made,
+    'ends': ends,
+    'left_s': leftS,
+    'state': _stateWords[state],
+  };
+
+  @override
+  String toString() =>
+      'ShownRequest(${state.name}, ends: $ends, leftS: $leftS)';
+}
+
+/// What `find` answers: `Lookup`.
+sealed class Lookup {
+  const Lookup();
+
+  /// Reads the `find` route's reply.
+  factory Lookup.fromData(Object? data) {
+    final map = _map(data, 'find');
+    return switch (map['kind']) {
+      'found' => LookupFound(ShownRequest.fromData(map, 'find')),
+      'not_found' => const LookupNotFound(),
+      'refused' => LookupRefused(_length(map, 'clears_in', 'find')),
+      _ => throw PairingReplyError('the find reply is of no known `kind`'),
+    };
+  }
+}
+
+/// The request this code stands for.
+final class LookupFound extends Lookup {
+  /// The code stands for [request].
+  const LookupFound(this.request);
+
+  /// The request.
+  final ShownRequest request;
+
+  @override
+  String toString() => 'LookupFound($request)';
+}
+
+/// A wrong code and an ended one alike.
+final class LookupNotFound extends Lookup {
+  /// Nothing under this code.
+  const LookupNotFound();
+
+  @override
+  String toString() => 'LookupNotFound()';
+}
+
+/// Too many wrong codes from this person or this address.
+final class LookupRefused extends Lookup {
+  /// No code is looked at for [clearsIn].
+  const LookupRefused(this.clearsIn);
+
+  /// How long until a code is looked at again.
+  final Duration clearsIn;
+
+  @override
+  String toString() => 'LookupRefused($clearsIn)';
 }

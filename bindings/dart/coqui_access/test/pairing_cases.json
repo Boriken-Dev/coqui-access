@@ -76,6 +76,159 @@
       "reply": {
         "kind": "gone"
       }
+    },
+    {
+      "call": "offer",
+      "name": "an offer",
+      "reply": {
+        "ends": 1700000300,
+        "id": "fedcba9876543210fedcba9876543210",
+        "left_s": 300,
+        "offer": "fedcba9876543210fedcba9876543210.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      }
+    },
+    {
+      "call": "find",
+      "name": "the request a code stands for",
+      "reply": {
+        "address": "192.0.2.7",
+        "code": "7Q2X9K",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "kind": "found",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "waiting"
+      }
+    },
+    {
+      "call": "find",
+      "name": "no such code",
+      "reply": {
+        "kind": "not_found"
+      }
+    },
+    {
+      "call": "find",
+      "clears_in_s": 840,
+      "name": "too many wrong codes",
+      "reply": {
+        "clears_in": [
+          840,
+          0
+        ],
+        "kind": "refused"
+      }
+    },
+    {
+      "call": "request",
+      "name": "an offer nobody took",
+      "reply": {
+        "device": "",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "waiting"
+      }
+    },
+    {
+      "call": "request",
+      "name": "an offer taken",
+      "reply": {
+        "address": "2001:db8::7",
+        "compare": "M4T7",
+        "device": "Telephone",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "waiting"
+      }
+    },
+    {
+      "call": "request",
+      "name": "waiting",
+      "reply": {
+        "address": "192.0.2.7",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "waiting"
+      }
+    },
+    {
+      "call": "request",
+      "name": "approved",
+      "reply": {
+        "address": "192.0.2.7",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "approved"
+      }
+    },
+    {
+      "call": "request",
+      "name": "fetched",
+      "reply": {
+        "address": "192.0.2.7",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "fetched"
+      }
+    },
+    {
+      "call": "request",
+      "name": "signed_in",
+      "reply": {
+        "address": "192.0.2.7",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "signed_in"
+      }
+    },
+    {
+      "call": "request",
+      "name": "denied",
+      "reply": {
+        "address": "192.0.2.7",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 296,
+        "made": 1700000000,
+        "state": "denied"
+      }
+    },
+    {
+      "call": "request",
+      "name": "ended",
+      "reply": {
+        "address": "192.0.2.7",
+        "device": "Living room",
+        "ends": 1700000300,
+        "id": "0123456789abcdef0123456789abcdef",
+        "left_s": 0,
+        "made": 1700000000,
+        "state": "ended"
+      }
+    },
+    {
+      "call": "request",
+      "name": "not theirs to see",
+      "reply": null
     }
   ],
   "links": [

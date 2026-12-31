@@ -1,7 +1,7 @@
 # coqui_access (Dart) — API header
 
-A client's side of signing in to a host, and of signing one device in from another:
-<https://github.com/Boriken-Dev/coqui-access/>. Self-contained: this file ships with the package.
+A client's side of signing in to a host, and of signing one device in from another (the device's
+side and the approving person's): <https://github.com/Boriken-Dev/coqui-access/>. Self-contained: this file ships with the package.
 
 A plain Dart package, Dart 3.10 or newer: no Flutter, no `dart:ffi`, no native library, no
 dependency, no HTTP client. VM, Flutter, dart2js and dart2wasm. Two libraries, each on its own:
@@ -73,7 +73,9 @@ final class SignInReplyError implements Exception { final String message; }
 
 ## Pairing (`pairing.dart`)
 
-For a host built on `coqui_access_kit::pairing`.
+For a host built on `coqui_access_kit::pairing`. Two sides: the device that is to be signed in
+(`Pairing`, first) and the signed-in person who lets it in (`PairingApprover`, under
+[The approving side](#the-approving-side)).
 
 ### Sending
 
@@ -142,6 +144,67 @@ abstract interface class PairingClock { DateTime now(); Duration elapsed(); Time
 final class SystemPairingClock implements PairingClock {}   // a test brings its own
 ```
 
+### The approving side
+
+```dart
+enum PairingApproverCall { find, offer, request, approve, deny }
+final class PairingApproverRequest { const PairingApproverRequest(PairingApproverCall call, Map<String, Object?> body);
+                                     final PairingApproverCall call; final Map<String, Object?> body; }  // toString: the call alone
+typedef PairingApproverSend = Future<Object?> Function(PairingApproverRequest request);
+
+final class PairingApprover {
+  const PairingApprover({required PairingApproverSend send, PairingClock clock = const SystemPairingClock(),
+                         Duration every = const Duration(seconds: 3)});   // how often `request` is asked, at least 1 s
+  Stream<PairingApproverState> find(String code);       // a device's code: typed, or `ScannedCode.code`
+  Stream<PairingApproverState> offer();                // the person shows a QR code to a device
+  Future<bool> approve(ShownRequest request);          // false: it was no longer possible
+  Future<bool> deny(ShownRequest request);
+}
+
+sealed class PairingApproverState {}
+final class PairingOfferShown     { final String offer; final DateTime until; }          // offer
+final class PairingDeviceShown    { final ShownRequest request; final DateTime until; } // ask the person
+final class PairingApproved       { final ShownRequest request; }                       // not fetched yet
+final class PairingFetched        { final ShownRequest request; }                       // the device has it
+final class PairingDeviceSignedIn { final ShownRequest request; }                       // the end
+final class PairingRequestDenied  { final ShownRequest request; }                       // the end
+final class PairingRequestEnded   {}                                                    // the end
+final class PairingNotFound       {}                                                    // find, the end
+final class PairingLookupRefused  { final Duration againIn; }                           // find, the end
+final class PairingApproverFailed { final Object error; final Duration retryIn; final PairingApproverState? shown; }
+```
+
+- `body`: `find` `{code}`, `offer` `{}`, `request` `{id}`, `approve` and `deny` `ShownRequest.data`
+  (the request as the host answered it: the host reads it as `Request`).
+- The function answers the route's reply as decoded plain data and **throws** when the request
+  failed, **also for a person who is not signed in**: that object is handed on. Give it a time limit.
+- A route's reply is the kit's value: `find` → `Lookup`, `offer` → `Offered`, `request` →
+  `Request` or `null`, `approve` and `deny` → `true` or `false`.
+- **The code** goes to the host as typed. The host's `find` ignores case, spaces and dashes and
+  reads I and L as 1 and O as 0; `request.code` is the code as the device shows it.
+- **Streams** are single-subscription; nothing is sent before `listen`. Each `find` or `offer` is its
+  own request, followed by `request` every `every`. A reply that says nothing new emits nothing,
+  except to put the state back after failures (the same object).
+- `find`: `PairingNotFound` (wrong or ended code) and `PairingLookupRefused` (too many wrong codes;
+  look again after `againIn`) end the stream. Else the request is shown as its state says.
+- `offer`: `PairingOfferShown`, then `PairingDeviceShown` once a device has taken it. An offer that
+  ends is **not** followed by another: call `offer()` again when the person asks.
+- **Before approving** show `request.device`, `request.address`, and `request.code` (a device that
+  asked) or `request.compare` (an offer), and ask whether the device shows the same. Pass the
+  `request` of the state that was on the screen: the host refuses it for any other device.
+- `approve` and `deny` send once, and throw what the sender threw or a `PairingReplyError`. After a
+  lost reply the stream still says where the request got to.
+- **It stops asking** at `PairingDeviceSignedIn`, `PairingRequestDenied` or `PairingRequestEnded`,
+  when the subscription is cancelled, and at the request's end, where it asks one last time.
+  `PairingRequestEnded`: the request's time is over, or it is gone, before the device was seen to
+  fetch an approval. At the end a request last seen as `PairingFetched` closes the stream with no
+  further state (the host never said the device signed in).
+- A failed or unreadable reply is `PairingApproverFailed`, sent again after `retryIn`: from 1 s for
+  `find` and `offer`, from `every` for `request`, doubling to at most 60 s, and never past the
+  request's end. `shown` is the state still on the screen.
+- `cancel()` of the subscription stops every timer and sends nothing: a request that waits stays on
+  the host until it ends. Pausing does not stop the asking.
+
 ### Codes and links
 
 ```dart
@@ -157,6 +220,9 @@ final class ScannedOffer { final String offer; }    // for Pairing.take
 - `pairingLink` puts `code=` and `pairingOfferLink` puts `offer=` in the fragment, keeping a
   fragment `page` has (`#/pair?code=ABC123`).
 - **An offer's link is a secret until the offer ends**: keep it out of logs.
+- **Signing in first**: read the link before anything navigates, keep the `ScannedPairing`, sign
+  the person in, then go on (`find(scanned.code)`). Keep it in memory, or, where signing in leaves
+  the page, in storage of that tab; never in a query string or a log.
 - `readPairingLink` takes the last `code=` or `offer=` of the fragment, and that name alone
   says which it is. A value over 256 characters is `null`.
 
@@ -170,12 +236,22 @@ final class Asked  { token; String? code; String? compare; int ends; int leftS; 
                      factory Asked.fromData(Object? data, [String what = 'ask']); }
 sealed class Asking { factory Asking.fromData(Object? data); }   // AskingAsked(Asked asked) | AskingFull(Duration againIn)
 sealed class Polled { factory Polled.fromData(Object? data); }   // PolledWaiting(ends, againS, leftS) | PolledApproved(reply) | PolledDenied | PolledGone
+
+final class Offered      { String id; String offer; int ends; int leftS; factory Offered.fromData(Object? data); }
+enum RequestState        { waiting, approved, fetched, signedIn, denied, ended }     // `State`
+final class ShownRequest { String id; String device; String? address; String? code; String? compare;    // `Request`
+                           int made; int ends; int leftS; RequestState state;
+                           Map<String, Object?> get data;                             // what `approve` sends back
+                           factory ShownRequest.fromData(Object? data, [String what = 'request']); }
+sealed class Lookup { factory Lookup.fromData(Object? data); }   // LookupFound(request) | LookupNotFound | LookupRefused(clearsIn)
 ```
 
-- `again_in` is `[seconds, nanoseconds]`; an absent `code` or `compare` is left out. A whole
+- `again_in` and `clears_in` are `[seconds, nanoseconds]`; an absent `code`, `compare` or
+  `address` is left out. `device` is empty until an offer is taken. A whole
   number may arrive as a `double` (a browser's own JSON reader).
 
 ### Secrets
 
-No `toString` shows a token, an offer, a code or a reply; no error of this package quotes one.
-`PairingFailed.error` is the sender's own object: do not put a token in it.
+No `toString` shows a token, an offer, a code, a device's name or address, or a reply; no error of
+this package quotes one. `PairingFailed.error` and `PairingApproverFailed.error` are the sender's own
+object: do not put a token in it.

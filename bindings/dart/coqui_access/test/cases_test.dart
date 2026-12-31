@@ -26,7 +26,10 @@ void main() {
       );
 
   test('every case is of a call this reads', () {
-    final read = [...answers('ask'), ...answers('take'), ...answers('poll')];
+    final read = [
+      for (final call in ['ask', 'take', 'poll', 'offer', 'find', 'request'])
+        ...answers(call),
+    ];
     expect(read, hasLength((cases['answers'] as List).length));
   });
 
@@ -90,6 +93,66 @@ void main() {
       }
     }
     expect(seen, {PolledWaiting, PolledApproved, PolledDenied, PolledGone});
+  });
+
+  test('offer: what is shown to a device', () {
+    final reply = answers('offer').single['reply'] as Map<String, Object?>;
+    final offered = Offered.fromData(reply);
+    expect(
+      (offered.id, offered.offer, offered.ends, offered.leftS),
+      (reply['id'], reply['offer'], reply['ends'], reply['left_s']),
+    );
+  });
+
+  // What `approve` sends is the request as the host wrote it.
+  void expectSent(ShownRequest request, Map<String, Object?> reply) {
+    expect(request.data, {...reply}..remove('kind'));
+  }
+
+  test('find: found, not found and refused', () {
+    final seen = <Type>{};
+    for (final c in answers('find')) {
+      final reply = c['reply'] as Map<String, Object?>;
+      final lookup = Lookup.fromData(reply);
+      seen.add(lookup.runtimeType);
+      switch (lookup) {
+        case LookupFound(:final request):
+          expect(request.code, reply['code']);
+          expect(request.code, isNotNull);
+          expect(request.address, reply['address']);
+          expectSent(request, reply);
+        case LookupNotFound():
+          break;
+        case LookupRefused(:final clearsIn):
+          expect(clearsIn, Duration(seconds: c['clears_in_s'] as int));
+      }
+    }
+    expect(seen, {LookupFound, LookupNotFound, LookupRefused});
+  });
+
+  test('request: every state, taken and not, and none', () {
+    final seen = <RequestState>{};
+    var none = 0;
+    for (final c in answers('request')) {
+      final reply = c['reply'] as Map<String, Object?>?;
+      if (reply == null) {
+        none++;
+        continue;
+      }
+      final request = ShownRequest.fromData(reply);
+      seen.add(request.state);
+      expect(
+        (request.id, request.device, request.address, request.compare),
+        (reply['id'], reply['device'], reply['address'], reply['compare']),
+      );
+      expect(
+        (request.made, request.ends, request.leftS),
+        (reply['made'], reply['ends'], reply['left_s']),
+      );
+      expectSent(request, reply);
+    }
+    expect(seen, RequestState.values.toSet());
+    expect(none, 1);
   });
 
   test('links are made as the kit makes them, and read back', () {

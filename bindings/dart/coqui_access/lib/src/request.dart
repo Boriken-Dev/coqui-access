@@ -41,3 +41,48 @@ final class PairingRequest {
 ///
 /// Give it a time limit: nothing else ends a request that never answers.
 typedef PairingSend = Future<Object?> Function(PairingRequest request);
+
+/// The requests a signed-in person's page makes, one host route each.
+enum PairingApproverCall {
+  /// The person looks up a typed code: `Pairings::find`.
+  find,
+
+  /// The person offers to sign a device in: `Pairings::offer`.
+  offer,
+
+  /// The page asks where a request has got to: `Pairings::request`.
+  request,
+
+  /// The person approves: `Pairings::approve`.
+  approve,
+
+  /// The person refuses: `Pairings::deny`.
+  deny,
+}
+
+/// One request of the approving page to send.
+final class PairingApproverRequest {
+  /// A request of [call] carrying [body].
+  const PairingApproverRequest(this.call, this.body);
+
+  /// Which route it goes to.
+  final PairingApproverCall call;
+
+  /// What it carries, as plain data: `{code}` for [PairingApproverCall.find],
+  /// `{}` for [PairingApproverCall.offer], `{id}` for
+  /// [PairingApproverCall.request], and `ShownRequest.data` for
+  /// [PairingApproverCall.approve] and [PairingApproverCall.deny]. Send it in a
+  /// body, never in a URL a log keeps.
+  final Map<String, Object?> body;
+
+  @override
+  String toString() => 'PairingApproverRequest(${call.name})';
+}
+
+/// Sends one request to the host's route for it, as the signed-in person, and
+/// answers the reply as plain data. A request that failed throws, also for a
+/// person who is not signed in: that error is handed on to the application.
+///
+/// Give it a time limit: nothing else ends a request that never answers.
+typedef PairingApproverSend =
+    Future<Object?> Function(PairingApproverRequest request);

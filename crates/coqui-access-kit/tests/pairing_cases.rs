@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use coqui_access::guatiao::{FromValue, Value};
-use coqui_access_kit::pairing::{Approved, Asked, Asking, Code, Polled, link, offer_link};
+use coqui_access_kit::pairing::{
+    Approved, Asked, Asking, Code, Lookup, Offered, Polled, Request, State, link, offer_link,
+};
 use coqui_access_kit::session::SignedIn;
 use guatiao_serde::{Presentation, Walked};
 use serde_json::{Value as Json, json};
@@ -79,6 +81,74 @@ fn answers() -> Vec<Json> {
     ]
 }
 
+/// The request under `TOKEN`'s id as a signed-in person sees it, of a device that asked.
+fn seen(state: State) -> Request {
+    Request {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        device: "Living room".to_owned(),
+        address: Some("192.0.2.7".parse().unwrap()),
+        code: None,
+        compare: None,
+        made: ENDS - 300,
+        ends: ENDS,
+        left_s: 296,
+        state,
+    }
+}
+
+/// What the routes of the signed-in person answer.
+fn person_answers() -> Vec<Json> {
+    let offered = Offered {
+        id: "fedcba9876543210fedcba9876543210".to_owned(),
+        offer: OFFER.to_owned(),
+        ends: ENDS,
+        left_s: 300,
+    };
+    let found = Lookup::Found(Request {
+        code: Some(code("7Q2X9K")),
+        ..seen(State::Waiting)
+    });
+    let refused = Lookup::Refused {
+        clears_in: Duration::from_secs(840),
+    };
+    let untaken = Request {
+        device: String::new(),
+        address: None,
+        ..seen(State::Waiting)
+    };
+    let taken = Request {
+        device: "Telephone".to_owned(),
+        address: Some("2001:db8::7".parse().unwrap()),
+        compare: Some(code("M4T7")),
+        ..seen(State::Waiting)
+    };
+    let none: Option<Request> = None;
+    let request = |name: &str, reply: Request| json!({"name": name, "call": "request", "reply": written(&Some(reply))});
+    vec![
+        json!({"name": "an offer", "call": "offer", "reply": written(&offered)}),
+        json!({"name": "the request a code stands for", "call": "find",
+               "reply": written(&found)}),
+        json!({"name": "no such code", "call": "find", "reply": written(&Lookup::NotFound)}),
+        json!({"name": "too many wrong codes", "call": "find", "reply": written(&refused),
+               "clears_in_s": 840}),
+        request("an offer nobody took", untaken),
+        request("an offer taken", taken),
+        request("waiting", seen(State::Waiting)),
+        request("approved", seen(State::Approved)),
+        request("fetched", seen(State::Fetched)),
+        request("signed_in", seen(State::SignedIn)),
+        request("denied", seen(State::Denied)),
+        request(
+            "ended",
+            Request {
+                left_s: 0,
+                ..seen(State::Ended)
+            },
+        ),
+        json!({"name": "not theirs to see", "call": "request", "reply": written(&none)}),
+    ]
+}
+
 fn links() -> Vec<Json> {
     let pages = [
         "https://host/pair",
@@ -103,7 +173,9 @@ fn links() -> Vec<Json> {
 
 #[test]
 fn the_cases_the_dart_package_reads_are_current() {
-    let mut document = json!({"answers": answers(), "links": links()});
+    let mut every = answers();
+    every.extend(person_answers());
+    let mut document = json!({"answers": every, "links": links()});
     // Another crate of the build may turn on serde_json's `preserve_order`.
     document.sort_all_objects();
     let text = serde_json::to_string_pretty(&document).unwrap() + "\n";

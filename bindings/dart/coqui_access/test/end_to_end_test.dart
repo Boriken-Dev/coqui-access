@@ -72,6 +72,10 @@ final class Host {
   Future<Object?> person(String route, Object? body) =>
       post('/pairing/$route', body, _session);
 
+  /// What the approving page gives the package.
+  Future<Object?> approve(PairingApproverRequest request) =>
+      person(request.call.name, request.body);
+
   /// The request a typed code stands for, `null` when there is none.
   Future<Map<String, Object?>?> find(String code) async {
     final found = await person('find', {'code': code}) as Map<String, Object?>;
@@ -86,18 +90,35 @@ final class Host {
 }
 
 /// The next state of [states], which must be a [T].
-Future<T> next<T extends PairingState>(
-  StreamIterator<PairingState> states,
-) async {
+Future<T> next<T>(StreamIterator<Object> states) async {
   expect(await states.moveNext(), isTrue, reason: 'the stream ended');
   expect(states.current, isA<T>());
   return states.current as T;
 }
 
-StreamIterator<PairingState> listen(Stream<PairingState> stream) {
+StreamIterator<S> listen<S>(Stream<S> stream) {
   final states = StreamIterator(stream);
   addTearDown(states.cancel);
   return states;
+}
+
+/// Reads an approving page's states up to the one that says the device signed
+/// in; a poll may or may not catch the steps before it.
+Future<PairingDeviceSignedIn> signedInOnThePage(
+  StreamIterator<PairingApproverState> page,
+) async {
+  while (await page.moveNext()) {
+    switch (page.current) {
+      case final PairingDeviceSignedIn done:
+        expect(await page.moveNext(), isFalse);
+        return done;
+      case PairingApproved() || PairingFetched():
+        break;
+      case final other:
+        fail('before signed in the page said $other');
+    }
+  }
+  fail('the page never heard the device signed in');
 }
 
 void main() {
@@ -210,6 +231,157 @@ void main() {
       // The person refuses it on the page, and the first telephone hears it.
       expect(await host.person('deny', await host.request(id)), isTrue);
       await next<PairingDenied>(first);
+    });
+  });
+
+  group('both sides of the package', () {
+    PairingApprover approver(Host host) =>
+        PairingApprover(send: host.approve, every: const Duration(seconds: 1));
+
+    test('a television is found by its link and signs in', () async {
+      final host = await Host.start();
+      final tv = listen(Pairing(send: host.send).ask('Living room'));
+      final shown = await next<PairingCodeShown>(tv);
+      final link = pairingLink('https://host.example/pair', shown.code);
+      final scanned = readPairingLink(link) as ScannedCode;
+
+      final pages = approver(host);
+      final page = listen(pages.find(scanned.code));
+      final asks = await next<PairingDeviceShown>(page);
+      expect(asks.request.device, 'Living room');
+      expect(asks.request.address, '127.0.0.1');
+      expect(asks.request.code, shown.code);
+      expect(asks.until.isAfter(DateTime.now()), isTrue);
+      expect(await pages.approve(asks.request), isTrue);
+      expect(await pages.approve(asks.request), isFalse, reason: 'once');
+
+      final signedIn = await next<PairingSignedIn>(tv);
+      expect(await host.whoami(signedIn), {
+        'person': 'ana',
+        'device': 'Living room',
+      });
+      final done = await signedInOnThePage(page);
+      expect(done.request.id, asks.request.id);
+    });
+
+    test('a code is typed in any grouping and case', () async {
+      final host = await Host.start();
+      final tv = listen(Pairing(send: host.send).ask('Living room'));
+      final shown = await next<PairingCodeShown>(tv);
+      final typed =
+          ' ${formatPairingCode(shown.code).toLowerCase().split('').join(' ')} ';
+      final page = listen(approver(host).find(typed));
+      final asks = await next<PairingDeviceShown>(page);
+      expect(asks.request.code, shown.code);
+    });
+
+    test('a telephone takes the offer, is compared and signs in', () async {
+      final host = await Host.start();
+      final pages = approver(host);
+      final page = listen(pages.offer());
+      final offered = await next<PairingOfferShown>(page);
+      final link = pairingOfferLink('https://host.example/pair', offered.offer);
+      final scanned = readPairingLink(link) as ScannedOffer;
+
+      final phone = listen(
+        Pairing(send: host.send).take(scanned.offer, 'Telephone'),
+      );
+      final compare = await next<PairingCompareShown>(phone);
+      final asks = await next<PairingDeviceShown>(page);
+      expect(asks.request.device, 'Telephone');
+      expect(asks.request.address, '127.0.0.1');
+      expect(asks.request.compare, compare.compare);
+      expect(await pages.approve(asks.request), isTrue);
+
+      final signedIn = await next<PairingSignedIn>(phone);
+      expect(await host.whoami(signedIn), {
+        'person': 'ana',
+        'device': 'Telephone',
+      });
+      await signedInOnThePage(page);
+    });
+
+    test('a television that is refused', () async {
+      final host = await Host.start();
+      final tv = listen(Pairing(send: host.send).ask('Living room'));
+      final shown = await next<PairingCodeShown>(tv);
+      final pages = approver(host);
+      final page = listen(pages.find(shown.code));
+      final asks = await next<PairingDeviceShown>(page);
+      expect(await pages.deny(asks.request), isTrue);
+      await next<PairingDenied>(tv);
+      await next<PairingRequestDenied>(page);
+      expect(await page.moveNext(), isFalse);
+      expect(await pages.approve(asks.request), isFalse);
+    });
+
+    test('a television that gave up is not approved', () async {
+      final host = await Host.start();
+      final tv = listen(Pairing(send: host.send).ask('Living room'));
+      final shown = await next<PairingCodeShown>(tv);
+      final pages = approver(host);
+      final page = listen(pages.find(shown.code));
+      final asks = await next<PairingDeviceShown>(page);
+      await tv.cancel();
+      await next<PairingRequestEnded>(page);
+      expect(await page.moveNext(), isFalse);
+      expect(await pages.approve(asks.request), isFalse);
+    });
+
+    test('a wrong code, and too many of them', () async {
+      final host = await Host.start();
+      final pages = approver(host);
+      for (var tries = 0; tries < 5; tries++) {
+        final page = listen(pages.find('000-000'));
+        await next<PairingNotFound>(page);
+        expect(await page.moveNext(), isFalse);
+      }
+      final page = listen(pages.find('000-000'));
+      final refused = await next<PairingLookupRefused>(page);
+      expect(refused.againIn.inSeconds, inInclusiveRange(1, 900));
+      expect(await page.moveNext(), isFalse);
+    });
+
+    test('an offer that ends, and a device that is late for it', () async {
+      final host = await Host.start(['--lasts', '3']);
+      final page = listen(approver(host).offer());
+      final offered = await next<PairingOfferShown>(page);
+      await next<PairingRequestEnded>(page);
+      expect(await page.moveNext(), isFalse, reason: 'no new offer by itself');
+      final phone = listen(
+        Pairing(send: host.send).take(offered.offer, 'Telephone'),
+      );
+      await next<PairingOfferNotTaken>(phone);
+    });
+
+    test('a second device that is late', () async {
+      final host = await Host.start();
+      final pages = approver(host);
+      final page = listen(pages.offer());
+      final offered = await next<PairingOfferShown>(page);
+      final pairing = Pairing(send: host.send);
+      final first = listen(pairing.take(offered.offer, 'Telephone'));
+      await next<PairingCompareShown>(first);
+      final second = listen(pairing.take(offered.offer, 'Another'));
+      await next<PairingOfferNotTaken>(second);
+      final asks = await next<PairingDeviceShown>(page);
+      expect(asks.request.device, 'Telephone');
+      // The person refuses it on the page, and the first telephone hears it.
+      expect(await pages.deny(asks.request), isTrue);
+      await next<PairingDenied>(first);
+      await next<PairingRequestDenied>(page);
+    });
+
+    test('a person who is not signed in hears the sender', () async {
+      final host = await Host.start();
+      final pages = PairingApprover(
+        send: (request) =>
+            host.post('/pairing/${request.call.name}', request.body),
+      );
+      final page = listen(pages.offer());
+      final failed = await next<PairingApproverFailed>(page);
+      expect('${failed.error}', contains('answered 401'));
+      expect(failed.shown, isNull);
     });
   });
 
