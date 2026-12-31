@@ -148,6 +148,7 @@ Map<String, Object?> waiting([int againS = 3]) => {
   'kind': 'waiting',
   'ends': 1700000300,
   'again_s': againS,
+  'left_s': 297,
 };
 
 Map<String, Object?> approved() => {

@@ -78,8 +78,11 @@ void main() {
       final polled = Polled.fromData(reply);
       seen.add(polled.runtimeType);
       switch (polled) {
-        case PolledWaiting(:final ends, :final againS):
-          expect((ends, againS), (reply['ends'], reply['again_s']));
+        case PolledWaiting(:final ends, :final againS, :final leftS):
+          expect(
+            (ends, againS, leftS),
+            (reply['ends'], reply['again_s'], reply['left_s']),
+          );
         case PolledApproved(reply: final kept):
           expect(kept, same(reply));
         case PolledDenied() || PolledGone():

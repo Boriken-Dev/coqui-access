@@ -204,6 +204,7 @@ fn a_device_asks_and_a_person_approves(factory: &dyn StoreFactory<PairingRecord>
         rig.pairings.poll(&asked.token, &sessions).unwrap(),
         Polled::Waiting {
             ends: START + 300,
+            left_s: 300,
             again_s: 3,
         }
     );
@@ -268,6 +269,48 @@ fn a_fetch_just_before_the_end_may_still_be_reported(factory: &dyn StoreFactory<
     approved(rig.poll(&asked));
     rig.advance(10);
     assert!(rig.pairings.signed_in(&asked.token, "s").unwrap());
+}
+
+fn every_answer_says_how_many_seconds_are_left(factory: &dyn StoreFactory<PairingRecord>) {
+    let rig = Rig::new(factory, PairingLimits::default());
+    let offered = rig.pairings.offer(&ANA).unwrap();
+    assert_eq!((offered.ends, offered.left_s), (START + 300, 300));
+    let asked = rig.ask(None);
+    let denied = rig.ask(None);
+
+    rig.advance(100);
+    let found = rig.found(&ANA, &asked);
+    assert_eq!((found.ends, found.left_s), (START + 300, 200));
+    let to_deny = rig.found(&ANA, &denied);
+    rig.advance(50);
+    let shown = rig.pairings.request(&ANA, &found.id).unwrap().unwrap();
+    assert_eq!((shown.ends, shown.left_s), (START + 300, 150));
+    let of_offer = rig.pairings.request(&ANA, &offered.id).unwrap().unwrap();
+    assert_eq!(of_offer.left_s, 150);
+    assert_eq!(
+        rig.poll(&asked),
+        Polled::Waiting {
+            ends: START + 300,
+            left_s: 150,
+            again_s: 3,
+        }
+    );
+
+    // A request read earlier is approved or denied while its time runs, whatever it says is
+    // left.
+    rig.advance(149);
+    assert!(rig.pairings.approve(&ANA, &found).unwrap());
+    let to_deny = Request {
+        left_s: 0,
+        ..to_deny
+    };
+    assert!(rig.pairings.deny(&ANA, &to_deny).unwrap());
+
+    for past in [1, 60] {
+        rig.advance(past);
+        let over = rig.pairings.request(&ANA, &offered.id).unwrap().unwrap();
+        assert_eq!((over.state, over.left_s), (State::Ended, 0));
+    }
 }
 
 fn an_offer_is_taken_once_and_approved(factory: &dyn StoreFactory<PairingRecord>) {
@@ -1111,6 +1154,7 @@ fn an_id_alone_neither_shows_nor_approves_a_request(factory: &dyn StoreFactory<P
         compare: None,
         made: START,
         ends: START + 300,
+        left_s: 300,
         state: State::Waiting,
     };
     let answers_nothing = |by: &Approver<'_>| {
@@ -1666,6 +1710,7 @@ macro_rules! pairing_tests {
         pairing_tests! { @each [$(#[$attr])*] $make;
             a_device_asks_and_a_person_approves,
             a_fetch_just_before_the_end_may_still_be_reported,
+            every_answer_says_how_many_seconds_are_left,
             an_offer_is_taken_once_and_approved,
             a_person_approves_only_for_themselves,
             approving_names_the_device_shown,

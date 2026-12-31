@@ -66,6 +66,7 @@ fn answers() -> Vec<Json> {
             "waiting",
             Polled::Waiting {
                 ends: ENDS,
+                left_s: 297,
                 again_s: 3,
             },
         ),

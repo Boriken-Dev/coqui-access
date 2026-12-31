@@ -152,6 +152,7 @@ sealed class Polled {
       'waiting' => PolledWaiting(
         ends: _number(map, 'ends', 'poll'),
         againS: _number(map, 'again_s', 'poll'),
+        leftS: _number(map, 'left_s', 'poll'),
       ),
       'approved' => PolledApproved(map),
       'denied' => const PolledDenied(),
@@ -164,16 +165,26 @@ sealed class Polled {
 /// Ask again.
 final class PolledWaiting extends Polled {
   /// The request still waits.
-  const PolledWaiting({required this.ends, required this.againS});
+  const PolledWaiting({
+    required this.ends,
+    required this.againS,
+    required this.leftS,
+  });
 
-  /// When the request ends, in Unix seconds by the server's clock.
+  /// When the request ends, in Unix seconds by the server's clock. Never
+  /// compare it with the device's clock: see [leftS].
   final int ends;
 
   /// How often to ask, in seconds.
   final int againS;
 
+  /// How many seconds the request lasts from when the host answered, by the
+  /// server's clock. The device's clock may be wrong, so it counts from this.
+  final int leftS;
+
   @override
-  String toString() => 'PolledWaiting(ends: $ends, againS: $againS)';
+  String toString() =>
+      'PolledWaiting(ends: $ends, againS: $againS, leftS: $leftS)';
 }
 
 /// Approved.

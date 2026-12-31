@@ -46,7 +46,8 @@
       "reply": {
         "again_s": 3,
         "ends": 1700000300,
-        "kind": "waiting"
+        "kind": "waiting",
+        "left_s": 297
       }
     },
     {
