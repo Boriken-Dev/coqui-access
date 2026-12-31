@@ -197,7 +197,10 @@ async fn an_answer_made_for_alice_is_not_taken_for_bob() {
     let answer = device.register(ORIGIN, &for_alice).await.unwrap();
     assert!(fixture.confirm("bob", &answer).is_err());
     // Bob's registration was consumed by the attempt, and alice's is still waiting.
-    assert_eq!(fixture.passkeys.waiting().unwrap().len(), 1);
+    let waiting = fixture.passkeys.waiting().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].shown, "alice");
+    assert_eq!(waiting[0].label, None);
     fixture.confirm("alice", &answer).unwrap();
     assert!(fixture.credential_ids("bob").is_empty());
 }

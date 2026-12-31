@@ -524,6 +524,8 @@ pub struct Waiting {
     /// What it showed, as it is given to [`AccountPut::secret`] to accept it: a
     /// certificate fingerprint.
     pub shown: String,
+    /// What a person reads and compares. `None` when [`shown`](Self::shown) already does that.
+    pub label: Option<String>,
     /// The address it came from.
     pub peer: Option<String>,
     /// When it last did, in seconds since the Unix epoch.

@@ -154,6 +154,19 @@ fn every_model_requires_the_keys_it_always_did_and_skips_ones_it_does_not_know()
 
 /// A request written before `method` existed still reads, and says no method.
 #[test]
+fn a_waiting_label_round_trips_when_present() {
+    let waiting = Waiting {
+        shown: "canonical-id".to_owned(),
+        label: Some("GROUP-EDID".to_owned()),
+        ..Waiting::default()
+    };
+    assert_eq!(
+        Waiting::from_value(&waiting.to_value().unwrap()).unwrap(),
+        waiting
+    );
+}
+
+#[test]
 fn an_attempt_written_before_method_existed_still_reads() {
     let mut map = Map::new();
     map.set("headers", Vec::<String>::new().to_value().unwrap());

@@ -162,6 +162,7 @@ fn an_unconfirmed_enrolment_is_not_a_factor_and_is_listed_as_waiting() {
     let waiting = setup.totp.waiting().unwrap();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].shown, "id-alice");
+    assert_eq!(waiting[0].label, None);
 }
 
 #[test]
