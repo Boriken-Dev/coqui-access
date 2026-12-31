@@ -309,7 +309,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **LDAP and reverse proxy descriptions** advertise `password` and `request`, respectively.
-- **`AccountPut::only` for an unowned mTLS peer** replaces its pins in one write, keeps its ID, and preserves its groups when `groups` is omitted.
 - **A lookup of `coqui_access_system` on Unix asks PAM whether the account may sign in now, by default** (breaking). It
   runs the `account` part of `pam_service`, with no password: an account PAM refuses (expired, outside its hours, with a
   password that must be changed) is not found, and where PAM could not say the lookup is an error. The new setting
