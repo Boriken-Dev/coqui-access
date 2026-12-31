@@ -26,7 +26,11 @@ A rule that does not name `approved` never completes with it.
 
 A session made this way may not approve another device by default. `PairingLimits::approvers`
 set to `offered` lets a telephone that scanned a page's offer do so, and `any` every device,
-televisions too. A program's session never may.
+televisions too.
+
+A person's own app may approve, also when the host marks its session as a program's (`SignedIn::program`): the person
+signed in to it with a password, a passkey or a code. A program's session made by a key, a certificate, a Kerberos
+ticket or a proxy's word alone never may, since nobody need be there.
 
 ## What the host does
 

@@ -545,14 +545,39 @@ fn who_may_approve(factory: &dyn StoreFactory<PairingRecord>) {
         let rig = Rig::new(factory, PairingLimits::default().approvers(approvers));
         let sessions = sessions();
 
-        let program = standing(&sessions, password("ana").program(true));
-        let program = Approver::Session(&program);
+        // A key or a script has nobody there; a person's own app does.
+        for method in [
+            methods::KEY,
+            methods::CERTIFICATE,
+            methods::NEGOTIATE,
+            methods::PROXY,
+        ] {
+            let steps = vec![step(method, None, "ana")];
+            let program = standing(&sessions, SignedIn::new("ana", steps).program(true));
+            let program = Approver::Session(&program);
+            let asked = rig.ask(None);
+            let request = rig.found(&program, &asked);
+            refused(rig.pairings.offer(&program));
+            refused(rig.pairings.approve(&program, &request));
+            refused(rig.pairings.deny(&program, &request));
+            assert!(rig.waits(&asked), "{method}");
+        }
+        let app = standing(&sessions, password("ana").program(true));
+        let app = Approver::Session(&app);
         let asked = rig.ask(None);
-        let request = rig.found(&program, &asked);
-        refused(rig.pairings.offer(&program));
-        refused(rig.pairings.approve(&program, &request));
-        refused(rig.pairings.deny(&program, &request));
-        assert!(rig.waits(&asked));
+        let request = rig.found(&app, &asked);
+        rig.pairings.offer(&app).unwrap();
+        assert!(rig.pairings.approve(&app, &request).unwrap());
+
+        // An app that was itself signed in by pairing is held to `approvers` like any device.
+        let steps = vec![step(methods::APPROVED, Some(OFFERED), "ana")];
+        let paired = standing(&sessions, SignedIn::new("ana", steps).program(true));
+        let offered = rig.pairings.offer(&Approver::Session(&paired));
+        if approvers == Approvers::Never {
+            refused(offered);
+        } else {
+            offered.unwrap();
+        }
 
         for provider in [Some(ASKED), Some(OFFERED), None] {
             let steps = vec![step(methods::APPROVED, provider, "ana")];

@@ -125,6 +125,15 @@ pub const DEFAULT_AGAIN_S: u32 = 3;
 /// The most characters a device's name holds.
 pub const MAX_NAME_CHARS: usize = 64;
 
+/// Methods a program completes with nobody there. A program's session made by these alone may
+/// not sign another device in.
+const UNATTENDED: [&str; 4] = [
+    methods::KEY,
+    methods::CERTIFICATE,
+    methods::NEGOTIATE,
+    methods::PROXY,
+];
+
 /// The provider of the [`methods::APPROVED`] step when the device asked.
 pub const ASKED: &str = "asked";
 
@@ -1396,9 +1405,10 @@ impl Pairings {
     ///
     /// # Errors
     ///
-    /// [`PairingError::Refused`] when `by` may not approve (a program's session, or one made
-    /// by pairing that [`PairingLimits::approvers`] leaves out), and
-    /// [`PairingError::Unavailable`] when the table cannot be read or written.
+    /// [`PairingError::Refused`] when `by` may not approve (a program's session signed in by a
+    /// key, a certificate, a ticket or a proxy alone, or one made by pairing that
+    /// [`PairingLimits::approvers`] leaves out), and [`PairingError::Unavailable`] when the
+    /// table cannot be read or written.
     pub fn approve(&self, by: &Approver<'_>, request: &Request) -> Result<bool, PairingError> {
         let by = self.may_approve(by)?;
         if !is_id(&request.id) {
@@ -1519,7 +1529,13 @@ impl Pairings {
             .iter()
             .filter(|step| step.method == methods::APPROVED)
             .peekable();
-        let allowed = !session.program()
+        // A person's own app signs in as a program too, with a step the person did.
+        let attended = !session.program()
+            || session
+                .steps()
+                .iter()
+                .any(|step| !UNATTENDED.contains(&step.method.as_str()));
+        let allowed = attended
             && (paired.peek().is_none()
                 || match self.limits.approvers {
                     Approvers::Never => false,

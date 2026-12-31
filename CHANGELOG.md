@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   by address (`wrong_codes_address`, 50), and a flood of requests pushes out the oldest of the address holding the most
   (an IPv6 /48 counted as one there). One person holds at most `per_address` offers, and
   what is finished counts against the bounds until it ends, going first.
+  A person's own app may approve too; a program's session made by a key, a certificate, a ticket or a proxy alone may not.
 - **`coqui_access::methods::APPROVED`**, the method of that step. `session::Which::Password`, `Certificate`, `Passkey`
   and `Code` also end the sessions that hold it, since which credential their approver had used is not recorded.
 - **`coqui-access-ldap`'s settings mark what decides who receives `bind_password`** (`url`, `start_tls`, `ca_file`,

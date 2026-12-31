@@ -1009,7 +1009,8 @@ looks the person up, asks `SignInPolicy`, issues with `Sessions::issue(approved.
   at `SignedIn` alone.
 - The session made is an ordinary one, named after the device (`SignedIn::name`, `Marks::origin`), with one step
   `{ method: methods::APPROVED, provider: "asked" | "offered", person }` and no `password_at`.
-- A program's session may neither approve, deny nor offer (`Refused`), nor by default one made by pairing;
+- A program's session whose steps are all `key`, `certificate`, `negotiate` or `proxy` may neither approve, deny nor
+  offer (`Refused`); a person's own app, with a password or another step they did, may. Nor by default may one made by pairing;
   `Approvers::Offered` lets a telephone that scanned a page's offer approve the next television, while a television
   never does. A person approves only for themselves: `request`, `approve`, `deny` and `find` on what somebody else
   offered, approved or denied answer as if there were none. **An id alone opens nothing**: for a request the device
