@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`coqui_access_system`: `timeout_seconds`** (15 by default), the longest a sign-in or a lookup waits for the operating
+  system; past it the answer is an error.
 - **`Waiting::label`** holds a human-readable ID when needed. The mTLS provider gives a grouped base32 fingerprint.
 - **`coqui_access_kit::throttle::Refused::own_tries` and `Refused::tell_in`: whose tries a refusal counted.** A visitor of
   unknown address, or one whose address found no room among the records, shares a record with others and can be refused

@@ -43,6 +43,7 @@ fn the_defaults_are_the_documented_ones_and_list_no_non_default() {
     assert_eq!(config.pam_service, "coqui-access");
     assert_eq!(config.account_check, AccountCheck::Pam);
     assert_eq!(config.domain, ".");
+    assert_eq!(config.timeout_seconds, 15);
     assert!(config.groups.is_empty());
     #[cfg(target_os = "linux")]
     assert_eq!(config.min_uid, 1000);
@@ -68,6 +69,7 @@ fn a_configuration_omitting_every_key_reads_as_the_defaults() {
         unchecked()
             .min_uid(uid)
             .groups(["wheel"])
+            .timeout_seconds(40)
             .build()
             .unwrap()
             .config()
@@ -80,6 +82,7 @@ fn a_configuration_omitting_every_key_reads_as_the_defaults() {
         .0;
     assert_eq!(read.min_uid, uid);
     assert_eq!(read.groups, ["wheel"]);
+    assert_eq!(read.timeout_seconds, 40);
     assert_eq!(read.account_check, AccountCheck::Off);
 }
 

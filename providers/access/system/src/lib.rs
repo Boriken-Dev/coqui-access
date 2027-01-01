@@ -9,8 +9,12 @@
     clippy::alloc_instead_of_core
 )]
 
-mod os;
+extern crate alloc;
 
+mod os;
+mod within;
+
+use alloc::sync::Arc;
 use core::fmt;
 
 use coqui_access::guatiao::library::ProviderError;
@@ -29,6 +33,8 @@ pub const DEFAULT_MIN_UID: u32 = os::FIRST_PERSON_UID;
 /// The Windows domain an account belongs to unless the configuration names another: `.`,
 /// the machine's own accounts.
 pub const DEFAULT_DOMAIN: &str = ".";
+/// How many seconds a call waits for the operating system unless the configuration says otherwise.
+pub const DEFAULT_TIMEOUT_SECONDS: u32 = 15;
 /// Whether this build can reach the operating system's accounts: Unix and Windows.
 pub const SUPPORTED: bool = os::SUPPORTED;
 
@@ -69,6 +75,11 @@ pub struct SystemAccountsConfig {
     /// The Windows domain accounts belong to; `.` is the machine's own accounts.
     #[map(default = String::from(DEFAULT_DOMAIN))]
     pub domain: String,
+    /// How long a sign-in or a lookup waits for the operating system, in seconds; at least 1 is
+    /// used. Past it the answer is an error. A PAM service that waits for somebody, to approve a
+    /// sign-in on a phone for instance, needs the time that takes.
+    #[map(default = DEFAULT_TIMEOUT_SECONDS)]
+    pub timeout_seconds: u32,
 }
 
 impl Default for SystemAccountsConfig {
@@ -79,6 +90,7 @@ impl Default for SystemAccountsConfig {
             min_uid: DEFAULT_MIN_UID,
             groups: Vec::new(),
             domain: DEFAULT_DOMAIN.to_owned(),
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
         }
     }
 }
@@ -198,6 +210,13 @@ impl SystemAccountsBuilder {
         self
     }
 
+    /// How many seconds a sign-in or a lookup waits for the operating system; at least 1 is used.
+    /// Default [`DEFAULT_TIMEOUT_SECONDS`].
+    pub fn timeout_seconds(mut self, seconds: u32) -> Self {
+        self.config.timeout_seconds = seconds;
+        self
+    }
+
     /// Makes the provider. Nothing is looked up yet.
     ///
     /// # Errors
@@ -214,7 +233,8 @@ impl SystemAccountsBuilder {
         }
         self.config.check()?;
         Ok(SystemAccounts {
-            config: self.config,
+            config: Arc::new(self.config),
+            calls: within::Calls::default(),
         })
     }
 }
@@ -224,7 +244,9 @@ impl SystemAccountsBuilder {
 ///
 /// Read only: accounts are managed with the OS's own tools. Every call blocks on the OS
 /// (PAM may sleep seconds after a wrong password, and a lookup runs the account modules of
-/// [`SystemAccountsConfig::pam_service`]), so a host calls it from a blocking thread.
+/// [`SystemAccountsConfig::pam_service`]), so a host calls it from a blocking thread. It blocks
+/// for [`SystemAccountsConfig::timeout_seconds`] at most; a call given up on holds a thread of
+/// its own until the OS answers, and a host does not unload this library before that.
 #[derive(Debug, Provider)]
 #[provider(
     Authenticator,
@@ -235,7 +257,8 @@ impl SystemAccountsBuilder {
     crate = ::coqui_access::guatiao
 )]
 pub struct SystemAccounts {
-    config: SystemAccountsConfig,
+    config: Arc<SystemAccountsConfig>,
+    calls: within::Calls,
 }
 
 impl SystemAccounts {
@@ -258,6 +281,19 @@ impl SystemAccounts {
         &self.config
     }
 
+    /// What `ask` answers under these options, within their time.
+    fn within<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&SystemAccountsConfig) -> Result<T, ProviderError> + Send + 'static,
+    ) -> Result<T, ProviderError> {
+        let config = Arc::clone(&self.config);
+        self.calls
+            .run(self.config.timeout_seconds, move || ask(&config))
+    }
+}
+
+/// What is asked of the OS. Each of these blocks for as long as the OS does.
+impl SystemAccountsConfig {
     /// The account `lookup` names, when the OS has it and these options admit it. PAM is not
     /// asked: a sign-in asks it with the password.
     fn admitted(&self, lookup: &Lookup) -> Result<Option<os::Account>, ProviderError> {
@@ -265,11 +301,46 @@ impl SystemAccounts {
             return Ok(None);
         }
         let found = match lookup.by.as_str() {
-            "id" => os::by_id(&lookup.value, &self.config)?,
-            "name" => os::by_name(&lookup.value, &self.config)?,
+            "id" => os::by_id(&lookup.value, self)?,
+            "name" => os::by_name(&lookup.value, self)?,
             _ => None,
         };
-        Ok(found.filter(|account| account.admitted_by(&self.config)))
+        Ok(found.filter(|account| account.admitted_by(self)))
+    }
+
+    fn sign_in(&self, name: String, password: &str) -> Result<Verdict, ProviderError> {
+        let lookup = Lookup {
+            by: "name".to_owned(),
+            value: name,
+            ..Lookup::default()
+        };
+        let Some(account) = self.admitted(&lookup)? else {
+            return Ok(Verdict::Unknown);
+        };
+        if account.disabled || password.is_empty() || password.contains('\0') {
+            return Ok(Verdict::Invalid);
+        }
+        Ok(if os::check_password(&account.name, password, self)? {
+            let owner = account.owner();
+            Verdict::Valid(Lookup {
+                by: "id".to_owned(),
+                value: account.id,
+                owner,
+                ..Lookup::default()
+            })
+        } else {
+            Verdict::Invalid
+        })
+    }
+
+    fn find(&self, lookup: &Lookup) -> Result<Option<Person>, ProviderError> {
+        let Some(account) = self.admitted(lookup)?.filter(|account| !account.disabled) else {
+            return Ok(None);
+        };
+        if self.account_check == AccountCheck::Pam && !os::may_sign_in(&account, self)? {
+            return Ok(None);
+        }
+        Ok(Some(account.person()))
     }
 }
 
@@ -341,30 +412,7 @@ impl Authenticator for SystemAccounts {
         let (Some(name), Some(password)) = (attempt.name, attempt.secret) else {
             return Ok(Verdict::Unknown);
         };
-        let lookup = Lookup {
-            by: "name".to_owned(),
-            value: name,
-            ..Lookup::default()
-        };
-        let Some(account) = self.admitted(&lookup)? else {
-            return Ok(Verdict::Unknown);
-        };
-        if account.disabled || password.is_empty() || password.contains('\0') {
-            return Ok(Verdict::Invalid);
-        }
-        Ok(
-            if os::check_password(&account.name, &password, &self.config)? {
-                let owner = account.owner();
-                Verdict::Valid(Lookup {
-                    by: "id".to_owned(),
-                    value: account.id,
-                    owner,
-                    ..Lookup::default()
-                })
-            } else {
-                Verdict::Invalid
-            },
-        )
+        self.within(move |config| config.sign_in(name, &password))
     }
 
     fn describe(&self) -> Result<Description, ProviderError> {
@@ -379,15 +427,7 @@ impl Directory for SystemAccounts {
     /// By `id` (uid, or SID on Windows) or `name`; an unadmitted account, or one that may not
     /// sign in now, is `None`. Where PAM could not say, an error: never the person.
     fn lookup(&self, lookup: Lookup) -> Result<Option<Person>, ProviderError> {
-        let Some(account) = self.admitted(&lookup)?.filter(|account| !account.disabled) else {
-            return Ok(None);
-        };
-        if self.config.account_check == AccountCheck::Pam
-            && !os::may_sign_in(&account, &self.config)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(account.person()))
+        self.within(move |config| config.find(&lookup))
     }
 
     fn describe(&self) -> Result<Description, ProviderError> {

@@ -40,6 +40,7 @@ account_check = "pam"          # Unix: a lookup asks PAM; "off" finds expired ac
 min_uid = 1000                 # the platform's first person uid by default; 0 admits root
 groups = ["staff"]             # empty admits any account
 domain = "."                   # Windows: the machine's own accounts
+timeout_seconds = 15           # the longest a sign-in or a lookup waits for the system
 ```
 
 In code:
@@ -102,6 +103,9 @@ password, and a lookup asks it alone. Without a file, or without one of the line
   a log or audit record;
 - before Linux-PAM 1.7.2 an `account` line with `pam_faillock` clears the failure count at every
   lookup: `AGENTS.md` has a service file that does not.
+
+A sign-in or a lookup the system does not answer within `timeout_seconds` is an error. Raise it
+where the service waits for a person, such as a sign-in approved on a phone.
 
 `account_check = "off"` asks nothing and finds every account NSS knows. `AGENTS.md` has the tables
 of what was measured.

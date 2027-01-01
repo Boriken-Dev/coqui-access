@@ -15,6 +15,7 @@ is the separate crate `coqui-access-system-plugin`.
 pub const DEFAULT_PAM_SERVICE: &str = "coqui-access";
 pub const DEFAULT_MIN_UID: u32;          // Linux 1000, FreeBSD 1001, macOS 501, other Unix 1000, Windows 0
 pub const DEFAULT_DOMAIN: &str = ".";
+pub const DEFAULT_TIMEOUT_SECONDS: u32 = 15;
 pub const SUPPORTED: bool;               // Unix and Windows
 
 #[non_exhaustive]                        // coqui_builder::Describe; deny_unknown_fields
@@ -24,6 +25,7 @@ pub struct SystemAccountsConfig {
     pub min_uid: u32,                    // default DEFAULT_MIN_UID (Unix); 0 admits root
     pub groups: Vec<String>,             // default empty = any account
     pub domain: String,                  // default "." (Windows): the machine's own accounts
+    pub timeout_seconds: u32,            // default 15; at least 1 is used
 }
 impl Default for SystemAccountsConfig;   // the defaults above
 impl SystemAccountsConfig { pub fn non_defaults(&self) -> Vec<NonDefault>; }
@@ -41,6 +43,7 @@ impl SystemAccountsBuilder {
     pub fn min_uid(self, uid: u32) -> Self;
     pub fn groups(self, groups: impl IntoIterator<Item = impl Into<String>>) -> Self;
     pub fn domain(self, domain: impl Into<String>) -> Self;
+    pub fn timeout_seconds(self, seconds: u32) -> Self;
     pub fn build(self) -> Result<SystemAccounts, ProviderError>;
 }
 
@@ -81,6 +84,12 @@ impl Directory for SystemAccounts;       // by "id" or "name"
   is `Valid(Lookup { by: "id", value, owner })` with the uid as decimal text, or the SID string
   (`S-1-5-21-…`) on Windows. Anything else the OS reports is `GUATIAO_ERR_INTERNAL` ("could
   not find out").
+- `authenticate` and `lookup` wait for the OS `timeout_seconds` at most, everything they ask counted
+  together (NSS, then PAM), and are `GUATIAO_ERR_INTERNAL` past it: a directory service that holds
+  its socket open and does not answer can keep the C library for minutes. A call to the OS cannot be
+  interrupted, so one given up on keeps its thread until the OS answers, and that answer is dropped;
+  the SIGCHLD disposition is put back after it too. With 256 calls of one provider under way, those
+  among them, the next is an error at once.
 - Unix: accounts and groups come from NSS (`getpwnam`, `getpwuid`, `getgrouplist`), so SSSD
   and LDAP accounts the machine knows appear. The password is checked with
   `pam_authenticate` then `pam_acct_mgmt` under `pam_service`, the user name set; the
@@ -222,6 +231,10 @@ helper runs, and a handler that waits for any child can collect it (above). `nor
   `pam_sss` or `pam_ldap` may ask a server. PAM and its modules may write a log or audit record for
   each lookup, with the account's name (`pam_sss` writes one for each refusal). Call it from a blocking thread; cache what is asked
   often.
+- **A PAM service that waits for a person needs a longer `timeout_seconds`** (a sign-in approved on a
+  phone): past it the sign-in is an error, whatever the person answers.
+- **Do not unload the library while a call given up on may still run**: its thread runs the
+  library's code.
 - **An unknown name is `Unknown`, sooner than a wrong password is `Invalid`**: the time
   tells whether an account exists. Most systems publish their account list anyway.
 - `COQUI_TEST_PAM=podman cargo test -p coqui-access-system --test account_check -- --ignored` runs
